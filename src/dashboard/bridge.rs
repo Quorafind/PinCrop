@@ -1,14 +1,14 @@
 //! 桌面管理面板（cpui 主线程）与 PinCrop 核心 STA 线程之间的无阻塞双向状态桥接。
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
-use cpui::Waker;
+use cpui::{Bitmap, Waker};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::WindowsAndMessaging::{
@@ -19,6 +19,7 @@ use windows::Win32::{
 
 use crate::{
     terminal::TerminalKind,
+    updater::UpdateCheckState,
     window::{
         hotkey::{HotkeyAction, HotkeyBinding, HotkeyConfig},
         window_thumb::WindowPreviewState,
@@ -129,9 +130,30 @@ pub struct SavedBookmarkItem {
     pub kind_label: &'static str,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalPreviewSpan {
+    pub text: String,
+    pub rgb: [u8; 3],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalPreviewLine {
+    pub spans: Vec<TerminalPreviewSpan>,
+}
+
+/// 活跃浮窗在管理面板中的实际渲染视图快照。
+#[derive(Debug, Clone, PartialEq)]
+pub enum FloatLivePreview {
+    /// WGC 窗口/屏幕或 Chrome 网页裁剪后的实时 16:9 位图。
+    Image(Bitmap),
+    /// Terminal 浮窗按当前实际裁剪/滚动位置提取的 16 色矢量文本视图。
+    Terminal { lines: Vec<TerminalPreviewLine> },
+}
+
 #[derive(Debug, Clone)]
 pub struct DashboardSnapshot {
     pub floats: Vec<ActiveFloatItem>,
+    pub float_previews: HashMap<usize, FloatLivePreview>,
     pub all_hidden: bool,
     pub has_click_through: bool,
     pub chrome_connected: bool,
@@ -145,6 +167,7 @@ pub struct DashboardSnapshot {
     pub bookmarks: Vec<SavedBookmarkItem>,
     pub hotkeys: HotkeyConfig,
     pub hotkey_ok: [bool; HotkeyAction::COUNT],
+    pub update_state: UpdateCheckState,
     pub status_notice: Option<String>,
     pub hotkey_notice: Option<String>,
 }
@@ -153,6 +176,7 @@ impl Default for DashboardSnapshot {
     fn default() -> Self {
         Self {
             floats: Vec::new(),
+            float_previews: HashMap::new(),
             all_hidden: false,
             has_click_through: false,
             chrome_connected: false,
@@ -166,6 +190,7 @@ impl Default for DashboardSnapshot {
             bookmarks: Vec::new(),
             hotkeys: HotkeyConfig::default(),
             hotkey_ok: [true; HotkeyAction::COUNT],
+            update_state: UpdateCheckState::Idle,
             status_notice: None,
             hotkey_notice: None,
         }
@@ -177,6 +202,7 @@ impl Default for DashboardSnapshot {
 pub enum UiCommand {
     OpenPicker,
     RefreshTargets,
+    RefreshActivePreviews,
     CreateForTerminal {
         shell_pid: u32,
         shell_name: String,
@@ -225,6 +251,8 @@ pub enum UiCommand {
         binding: HotkeyBinding,
     },
     ResetHotkeys,
+    CheckForUpdates,
+    OpenExternalUrl(String),
     CopyText(String),
     OpenConfigDir,
     OpenChromeExtensionDir,
@@ -236,6 +264,7 @@ struct DashboardShared {
     gui_hwnd_raw: AtomicUsize,
     should_quit: AtomicBool,
     pending_focus: AtomicBool,
+    active_page_visible: AtomicBool,
     waker: Mutex<Option<Waker>>,
     commands: Mutex<VecDeque<UiCommand>>,
     snapshot: Mutex<DashboardSnapshot>,
@@ -255,6 +284,7 @@ impl DashboardBridge {
                 gui_hwnd_raw: AtomicUsize::new(0),
                 should_quit: AtomicBool::new(false),
                 pending_focus: AtomicBool::new(false),
+                active_page_visible: AtomicBool::new(true),
                 waker: Mutex::new(None),
                 commands: Mutex::new(VecDeque::new()),
                 snapshot: Mutex::new(DashboardSnapshot::default()),
@@ -298,6 +328,16 @@ impl DashboardBridge {
             return false;
         };
         unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
+    }
+
+    pub fn set_active_page_visible(&self, visible: bool) {
+        self.shared
+            .active_page_visible
+            .store(visible, Ordering::Release);
+    }
+
+    pub fn is_active_page_visible(&self) -> bool {
+        self.shared.active_page_visible.load(Ordering::Acquire)
     }
 
     /// 非阻塞唤起并置前桌面管理面板（杜绝跨线程同步 `ShowWindow` 死锁；保留原有最大化状态）。
@@ -397,6 +437,35 @@ impl DashboardBridge {
                     term.preview_lines = lines;
                 }
             }
+        }
+        self.wake_gui();
+    }
+
+    pub fn merge_float_previews(
+        &self,
+        live_ids: &HashSet<usize>,
+        updates: Vec<(usize, FloatLivePreview)>,
+    ) {
+        let mut changed = false;
+        if let Ok(mut guard) = self.shared.snapshot.lock() {
+            let before = guard.float_previews.len();
+            guard.float_previews.retain(|id, _| live_ids.contains(id));
+            if guard.float_previews.len() != before {
+                changed = true;
+            }
+            for (id, preview) in updates {
+                guard.float_previews.insert(id, preview);
+                changed = true;
+            }
+        }
+        if changed {
+            self.wake_gui();
+        }
+    }
+
+    pub fn set_update_state(&self, state: UpdateCheckState) {
+        if let Ok(mut guard) = self.shared.snapshot.lock() {
+            guard.update_state = state;
         }
         self.wake_gui();
     }

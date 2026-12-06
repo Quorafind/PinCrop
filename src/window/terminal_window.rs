@@ -62,10 +62,11 @@ use windows::{
                 SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
                 TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
                 WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_DPICHANGED,
-                WM_EXITSIZEMOVE, WM_IME_COMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
-                WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-                WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCMOUSELEAVE,
-                WM_NCMOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_TIMER,
+                WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_IME_COMPOSITION, WM_IME_STARTCOMPOSITION,
+                WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+                WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+                WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE,
+                WM_SIZING, WM_TIMER,
                 WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
                 WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
@@ -76,11 +77,12 @@ use windows::{
 };
 
 use crate::{
+    dashboard::{FloatLivePreview, TerminalPreviewLine, TerminalPreviewSpan},
     graphics::{
         device::GraphicsDevice,
         renderer::{FloatRenderer, RenderParams},
     },
-    math::{CropUv, RectI},
+    math::{CropUv, RectI, ResizeEdge},
     terminal::{
         TerminalKind, TerminalPoller, TerminalSessionInfo, WM_APP_TERM_UPDATED,
         buffer::{
@@ -109,6 +111,15 @@ const SHADOW_PAD_BASE: f32 = 14.0;
 const HEADER_H_BASE: f32 = 28.0;
 const BODY_INSET_X_BASE: f32 = 10.0;
 const BODY_INSET_Y_BASE: f32 = 6.0;
+const MIN_FONT_SIZE_PT: f32 = 6.5;
+const MAX_FONT_SIZE_PT: f32 = 32.0;
+
+#[derive(Debug, Clone, Copy)]
+struct CornerZoomAnchor {
+    start_content_w: f32,
+    start_content_h: f32,
+    start_font_size: f32,
+}
 
 /// 键盘输入后快速拉取最新输出的一次性刷新定时器。
 const TIMER_QUICK_REFRESH: usize = 2;
@@ -346,6 +357,7 @@ pub struct TerminalWindow {
     focused: bool,
     pending_high_surrogate: Option<u16>,
     pub opacity: f32,
+    edit_opacity_boost: bool,
     pub click_through: bool,
     pub shadow_enabled: bool,
     pub always_on_top: bool,
@@ -380,6 +392,8 @@ pub struct TerminalWindow {
     suppress_next_ctrl_c_char: bool,
     copied_flash_until: Option<Instant>,
     copied_flash_label: &'static str,
+    last_preview_sig: Option<(u64, Option<TerminalCrop>, bool, usize, usize)>,
+    corner_zoom_anchor: Option<CornerZoomAnchor>,
 }
 
 impl TerminalWindow {
@@ -525,6 +539,7 @@ impl TerminalWindow {
             focused: false,
             pending_high_surrogate: None,
             opacity: 0.96,
+            edit_opacity_boost: false,
             click_through: false,
             shadow_enabled,
             always_on_top: true,
@@ -559,6 +574,8 @@ impl TerminalWindow {
             suppress_next_ctrl_c_char: false,
             copied_flash_until: None,
             copied_flash_label: "✓ 已复制当前终端文本到剪贴板",
+            last_preview_sig: None,
+            corner_zoom_anchor: None,
         }));
 
         let raw_ptr = Rc::into_raw(Rc::clone(&term_rc));
@@ -667,9 +684,113 @@ impl TerminalWindow {
         self.render_now();
     }
 
+    pub fn effective_opacity(&self) -> f32 {
+        if self.edit_opacity_boost && (self.input_enabled || self.cropping_mode) {
+            1.0
+        } else {
+            self.opacity
+        }
+    }
+
     pub fn set_opacity(&mut self, opacity: f32) {
+        self.edit_opacity_boost = false;
         self.opacity = opacity.clamp(0.20, 1.0);
         self.render_now();
+    }
+
+    /// 提取当前终端浮窗实际显示的裁剪文本与 16 色着色片段（零 GPU 拷贝；未变化时返回 `None`）。
+    pub fn sample_live_preview(&mut self, force: bool) -> Option<FloatLivePreview> {
+        const MAX_PREVIEW_LINES: usize = 7;
+        const MAX_LINE_CHARS: usize = 56;
+
+        let snap = self.snapshot_slot.lock().ok().and_then(|g| g.clone())?;
+        let max_rows = self.compute_max_body_rows();
+        let sig = (
+            snap.content_hash,
+            self.crop,
+            self.focus_tail,
+            self.scroll_offset,
+            max_rows,
+        );
+        if !force && self.last_preview_sig == Some(sig) {
+            return None;
+        }
+
+        let vis = resolve_visible_grid_scrolled(
+            &snap,
+            self.crop,
+            self.focus_tail,
+            max_rows,
+            self.scroll_offset,
+        );
+        let raw_lines = extract_lines(
+            &snap,
+            vis.row_start,
+            vis.row_end,
+            vis.col_start,
+            vis.col_end,
+        );
+
+        let mut end = raw_lines.len();
+        while end > 0
+            && raw_lines[end - 1]
+                .spans
+                .iter()
+                .all(|sp| sp.text.trim().is_empty())
+        {
+            end -= 1;
+        }
+        let start = end.saturating_sub(MAX_PREVIEW_LINES);
+
+        let mut out_lines = Vec::with_capacity(end.saturating_sub(start));
+        for line in &raw_lines[start..end] {
+            let mut spans: Vec<TerminalPreviewSpan> = Vec::new();
+            let mut used_chars = 0usize;
+            for sp in &line.spans {
+                if used_chars >= MAX_LINE_CHARS {
+                    break;
+                }
+                let rgb_f = snap.palette[(sp.fg_idx & 0x0F) as usize];
+                let mut rgb = [
+                    (rgb_f[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (rgb_f[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (rgb_f[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                ];
+                // 过暗前景色在暗色终端卡片底上提亮，保证可读性
+                if rgb[0] < 72 && rgb[1] < 72 && rgb[2] < 72 {
+                    rgb = [196, 206, 224];
+                }
+                let remain = MAX_LINE_CHARS - used_chars;
+                let chunk: String = sp.text.chars().take(remain).collect();
+                used_chars += chunk.chars().count();
+                if chunk.is_empty() {
+                    continue;
+                }
+                if let Some(last) = spans.last_mut() {
+                    if last.rgb == rgb {
+                        last.text.push_str(&chunk);
+                        continue;
+                    }
+                }
+                spans.push(TerminalPreviewSpan { text: chunk, rgb });
+            }
+            // 裁去行尾多余空白，保留行首缩进
+            while let Some(last) = spans.last_mut() {
+                let trimmed = last.text.trim_end();
+                if trimmed.is_empty() {
+                    spans.pop();
+                } else {
+                    if trimmed.len() != last.text.len() {
+                        last.text.truncate(trimmed.len());
+                    }
+                    break;
+                }
+            }
+            out_lines.push(TerminalPreviewLine { spans });
+        }
+
+        self.last_preview_sig = Some(sig);
+        Some(FloatLivePreview::Terminal { lines: out_lines })
     }
 
     pub fn set_input_enabled(&mut self, enabled: bool) {
@@ -677,6 +798,11 @@ impl TerminalWindow {
             self.set_click_through(false);
         }
         self.input_enabled = enabled;
+        if enabled {
+            self.edit_opacity_boost = true;
+        } else if !self.cropping_mode {
+            self.edit_opacity_boost = false;
+        }
         self.pending_high_surrogate = None;
         self.wheel_accum = 0;
         self.suppress_next_ctrl_c_char = false;
@@ -833,10 +959,10 @@ impl TerminalWindow {
         }
     }
 
-    pub fn set_font_size(&mut self, size_pt: f32) {
-        let clamped = size_pt.clamp(8.5, 22.0);
-        if (clamped - self.font_size).abs() < 0.1 {
-            return;
+    fn apply_font_size_no_render(&mut self, size_pt: f32, threshold: f32) -> bool {
+        let clamped = size_pt.clamp(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT);
+        if (clamped - self.font_size).abs() < threshold {
+            return false;
         }
         self.font_size = clamped;
         let dpi = self.dpi_scale();
@@ -846,7 +972,28 @@ impl TerminalWindow {
             self.cell_w = cw;
             self.line_h = lh;
         }
-        self.render_now();
+        true
+    }
+
+    pub fn set_font_size(&mut self, size_pt: f32) {
+        if self.apply_font_size_no_render(size_pt, 0.08) {
+            self.render_now();
+        }
+    }
+
+    fn capture_corner_zoom_anchor(&mut self) -> Option<CornerZoomAnchor> {
+        let mut rc = RECT::default();
+        if unsafe { GetWindowRect(self.hwnd, &mut rc) }.is_err() {
+            return None;
+        }
+        let pad = self.content_pad_px() as f32;
+        let anchor = CornerZoomAnchor {
+            start_content_w: ((rc.right - rc.left) as f32 - pad * 2.0).max(1.0),
+            start_content_h: ((rc.bottom - rc.top) as f32 - pad * 2.0).max(1.0),
+            start_font_size: self.font_size.clamp(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT),
+        };
+        self.corner_zoom_anchor = Some(anchor);
+        Some(anchor)
     }
 
     pub fn set_shadow_enabled_rc(term_rc: &Rc<RefCell<Self>>, enabled: bool) {
@@ -889,6 +1036,7 @@ impl TerminalWindow {
             self.hovered_edge = [0.0; 4];
             self.hud_hovered = None;
             self.cropping_mode = false;
+            self.edit_opacity_boost = false;
             self.crop_anchor = None;
             self.crop_drag_rect = None;
             self.selection = None;
@@ -974,6 +1122,7 @@ impl TerminalWindow {
             self.set_click_through(false);
         }
         self.cropping_mode = true;
+        self.edit_opacity_boost = true;
         self.hovered_edge = [0.0; 4];
         self.crop_anchor = None;
         self.crop_drag_rect = None;
@@ -983,6 +1132,9 @@ impl TerminalWindow {
 
     fn finish_crop_mode(&mut self) {
         self.cropping_mode = false;
+        if !self.input_enabled {
+            self.edit_opacity_boost = false;
+        }
         self.crop_anchor = None;
         self.crop_drag_rect = None;
         self.sync_activation_style(false);
@@ -1097,26 +1249,50 @@ impl TerminalWindow {
 
     fn scale_by_wheel_rc(term_rc: &Rc<RefCell<Self>>, delta: i16) {
         let target = {
-            let t = term_rc.borrow();
+            let mut t = term_rc.borrow_mut();
             let mut rc = RECT::default();
             if unsafe { GetWindowRect(t.hwnd, &mut rc) }.is_err() {
                 None
             } else {
                 let work = work_area_for_window(t.hwnd);
+                let dpi = t.dpi_scale().clamp(0.75, 3.0);
                 let pad = t.content_pad_px() as f32;
-                let cur_cw = ((rc.right - rc.left) as f32 - pad * 2.0).max(180.0);
-                let cur_ch = ((rc.bottom - rc.top) as f32 - pad * 2.0).max(100.0);
+                let cur_cw = ((rc.right - rc.left) as f32 - pad * 2.0).max(120.0);
+                let cur_ch = ((rc.bottom - rc.top) as f32 - pad * 2.0).max(80.0);
                 let cx = (rc.left + rc.right) as f32 * 0.5;
                 let cy = (rc.top + rc.bottom) as f32 * 0.5;
 
                 let factor = if delta > 0 { 1.08 } else { 1.0 / 1.08 };
-                let new_cw = (cur_cw * factor).clamp(200.0, (work.width() as f32 * 0.92).max(320.0));
-                let new_ch = (cur_ch * factor).clamp(110.0, (work.height() as f32 * 0.92).max(220.0));
-                let new_w = new_cw + pad * 2.0;
-                let new_h = new_ch + pad * 2.0;
-                let left = (cx - new_w * 0.5).round() as i32;
-                let top = (cy - new_h * 0.5).round() as i32;
-                Some((t.hwnd, left, top, new_w.round() as i32, new_h.round() as i32))
+                let min_cw = 180.0 * dpi;
+                let min_ch = 96.0 * dpi;
+                let max_cw = ((work.width() as f32 - pad * 2.0) * 0.94).max(min_cw);
+                let max_ch = ((work.height() as f32 - pad * 2.0) * 0.94).max(min_ch);
+
+                let (new_cw, new_ch, new_font) = compute_terminal_wheel_zoom(
+                    cur_cw,
+                    cur_ch,
+                    t.font_size,
+                    factor,
+                    min_cw,
+                    min_ch,
+                    max_cw,
+                    max_ch,
+                );
+                let font_changed = t.apply_font_size_no_render(new_font, 0.05);
+                let size_changed =
+                    (new_cw - cur_cw).abs() >= 1.0 || (new_ch - cur_ch).abs() >= 1.0;
+                if !size_changed {
+                    if font_changed {
+                        t.render_now();
+                    }
+                    None
+                } else {
+                    let new_w = new_cw + pad * 2.0;
+                    let new_h = new_ch + pad * 2.0;
+                    let left = (cx - new_w * 0.5).round() as i32;
+                    let top = (cy - new_h * 0.5).round() as i32;
+                    Some((t.hwnd, left, top, new_w.round() as i32, new_h.round() as i32))
+                }
             }
         };
         if let Some((hwnd, left, top, nw, nh)) = target {
@@ -1188,7 +1364,7 @@ impl TerminalWindow {
 
         let dpi = self.dpi_scale().clamp(0.75, 3.0);
         let pad = self.content_pad_px() as f32;
-        let opacity = self.opacity;
+        let opacity = self.effective_opacity();
         let max_body_rows = self.compute_max_body_rows();
 
         let vis = snap.as_ref().map(|s| {
@@ -2875,8 +3051,77 @@ unsafe extern "system" fn term_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_ENTERSIZEMOVE => {
+            if let Ok(mut t) = term_rc.try_borrow_mut() {
+                t.capture_corner_zoom_anchor();
+            }
+            LRESULT(0)
+        }
+        WM_SIZING => {
+            let shift_down = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+            let rect_ptr = lparam.0 as *mut RECT;
+            if !rect_ptr.is_null() {
+                if let Some(edge) = ResizeEdge::from_wmsz(wparam.0) {
+                    let is_corner = matches!(
+                        edge,
+                        ResizeEdge::TopLeft
+                            | ResizeEdge::TopRight
+                            | ResizeEdge::BottomLeft
+                            | ResizeEdge::BottomRight
+                    );
+                    if let Ok(mut t) = term_rc.try_borrow_mut() {
+                        let dpi = t.dpi_scale().clamp(0.75, 3.0);
+                        let pad = t.content_pad_px();
+                        let min_cw = 180.0 * dpi;
+                        let min_ch = 96.0 * dpi;
+                        let cur = unsafe { *rect_ptr };
+                        let raw = RectI::new(cur.left, cur.top, cur.right, cur.bottom);
+
+                        if is_corner && !shift_down {
+                            let anchor = t
+                                .corner_zoom_anchor
+                                .or_else(|| t.capture_corner_zoom_anchor());
+                            if let Some(anchor) = anchor {
+                                let work = work_area_for_window(hwnd);
+                                let max_cw =
+                                    ((work.width() - pad * 2) as f32 * 0.96).max(min_cw);
+                                let max_ch =
+                                    ((work.height() - pad * 2) as f32 * 0.96).max(min_ch);
+                                let (adjusted, new_font) = compute_terminal_corner_zoom(
+                                    raw, edge, anchor, pad, min_cw, min_ch, max_cw, max_ch,
+                                );
+                                t.apply_font_size_no_render(new_font, 0.08);
+                                unsafe {
+                                    (*rect_ptr).left = adjusted.left;
+                                    (*rect_ptr).top = adjusted.top;
+                                    (*rect_ptr).right = adjusted.right;
+                                    (*rect_ptr).bottom = adjusted.bottom;
+                                }
+                            }
+                        } else {
+                            // 拖四边或按住 Shift 拖角：自由调整可视行列（不改字号），仅限制最小尺寸防压扁
+                            t.corner_zoom_anchor = None;
+                            let adjusted = clamp_free_resize_rect(
+                                raw,
+                                edge,
+                                min_cw.round() as i32 + pad * 2,
+                                min_ch.round() as i32 + pad * 2,
+                            );
+                            unsafe {
+                                (*rect_ptr).left = adjusted.left;
+                                (*rect_ptr).top = adjusted.top;
+                                (*rect_ptr).right = adjusted.right;
+                                (*rect_ptr).bottom = adjusted.bottom;
+                            }
+                        }
+                    }
+                }
+            }
+            LRESULT(1)
+        }
         WM_EXITSIZEMOVE => {
             if let Ok(mut t) = term_rc.try_borrow_mut() {
+                t.corner_zoom_anchor = None;
                 t.clear_hover_if_cursor_outside();
             }
             LRESULT(0)
@@ -3491,7 +3736,7 @@ unsafe extern "system" fn term_wnd_proc(
             if (keys & MK_CONTROL_FLAG) != 0 {
                 if let Ok(mut t) = term_rc.try_borrow_mut() {
                     let step = if delta > 0 { 0.05 } else { -0.05 };
-                    let next = t.opacity + step;
+                    let next = t.effective_opacity() + step;
                     t.set_opacity(next);
                 }
             } else if alt_down {
@@ -3521,5 +3766,238 @@ unsafe extern "system" fn term_wnd_proc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// 计算终端等比缩放的合法缩放倍数区间 `[min_scale, max_scale]`，
+/// 同时满足字号上下限、最小窗口尺寸与工作区最大尺寸约束，并确保 `1.0` 始终合法避免起手跳变。
+fn compute_terminal_scale_bounds(
+    start_cw: f32,
+    start_ch: f32,
+    start_font: f32,
+    min_cw: f32,
+    min_ch: f32,
+    max_cw: f32,
+    max_ch: f32,
+) -> (f32, f32) {
+    let sw = start_cw.max(1.0);
+    let sh = start_ch.max(1.0);
+    let sf = start_font.clamp(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT);
+
+    let font_min_scale = MIN_FONT_SIZE_PT / sf;
+    let font_max_scale = MAX_FONT_SIZE_PT / sf;
+    let size_min_scale = (min_cw / sw).max(min_ch / sh);
+    let size_max_scale = (max_cw / sw).min(max_ch / sh);
+
+    let min_scale = font_min_scale.max(size_min_scale).min(1.0);
+    let max_scale = font_max_scale.min(size_max_scale).max(1.0);
+    (min_scale, max_scale)
+}
+
+/// 终端浮窗四角拖拽等比缩放：保持起点宽高比与对角锚点不变，同步按缩放倍数计算目标字号。
+fn compute_terminal_corner_zoom(
+    raw_rect: RectI,
+    edge: ResizeEdge,
+    anchor: CornerZoomAnchor,
+    pad: i32,
+    min_cw: f32,
+    min_ch: f32,
+    max_cw: f32,
+    max_ch: f32,
+) -> (RectI, f32) {
+    let sw = anchor.start_content_w.max(1.0);
+    let sh = anchor.start_content_h.max(1.0);
+    let sf = anchor.start_font_size.clamp(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT);
+
+    let (min_scale, max_scale) =
+        compute_terminal_scale_bounds(sw, sh, sf, min_cw, min_ch, max_cw, max_ch);
+
+    let raw_cw = (raw_rect.width() - pad * 2).max(1) as f32;
+    let raw_ch = (raw_rect.height() - pad * 2).max(1) as f32;
+    let scale = (raw_cw / sw).max(raw_ch / sh).clamp(min_scale, max_scale);
+
+    let new_w = (sw * scale).round().max(1.0) as i32 + pad * 2;
+    let new_h = (sh * scale).round().max(1.0) as i32 + pad * 2;
+    let new_font = (sf * scale).clamp(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT);
+
+    let adjusted = match edge {
+        ResizeEdge::TopLeft => {
+            RectI::new(raw_rect.right - new_w, raw_rect.bottom - new_h, raw_rect.right, raw_rect.bottom)
+        }
+        ResizeEdge::TopRight => {
+            RectI::new(raw_rect.left, raw_rect.bottom - new_h, raw_rect.left + new_w, raw_rect.bottom)
+        }
+        ResizeEdge::BottomLeft => {
+            RectI::new(raw_rect.right - new_w, raw_rect.top, raw_rect.right, raw_rect.top + new_h)
+        }
+        ResizeEdge::BottomRight => {
+            RectI::new(raw_rect.left, raw_rect.top, raw_rect.left + new_w, raw_rect.top + new_h)
+        }
+        _ => raw_rect,
+    };
+
+    (adjusted, new_font)
+}
+
+/// 终端浮窗滚轮等比缩放：窗口宽高与字号按同一缩放倍数联动变化，避免撞边后宽高比变形。
+fn compute_terminal_wheel_zoom(
+    cur_cw: f32,
+    cur_ch: f32,
+    cur_font: f32,
+    factor: f32,
+    min_cw: f32,
+    min_ch: f32,
+    max_cw: f32,
+    max_ch: f32,
+) -> (f32, f32, f32) {
+    let (min_scale, max_scale) =
+        compute_terminal_scale_bounds(cur_cw, cur_ch, cur_font, min_cw, min_ch, max_cw, max_ch);
+    let scale = factor.clamp(min_scale, max_scale);
+    let new_cw = cur_cw * scale;
+    let new_ch = cur_ch * scale;
+    let new_font = (cur_font * scale).clamp(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT);
+    (new_cw, new_ch, new_font)
+}
+
+/// 终端浮窗自由拖边（或 Shift+拖角）的最小尺寸钳制，保持对应固定边不动。
+fn clamp_free_resize_rect(raw: RectI, edge: ResizeEdge, min_w: i32, min_h: i32) -> RectI {
+    let mut r = raw;
+    if r.width() < min_w {
+        match edge {
+            ResizeEdge::Left | ResizeEdge::TopLeft | ResizeEdge::BottomLeft => {
+                r.left = r.right - min_w;
+            }
+            _ => {
+                r.right = r.left + min_w;
+            }
+        }
+    }
+    if r.height() < min_h {
+        match edge {
+            ResizeEdge::Top | ResizeEdge::TopLeft | ResizeEdge::TopRight => {
+                r.top = r.bottom - min_h;
+            }
+            _ => {
+                r.bottom = r.top + min_h;
+            }
+        }
+    }
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corner_zoom_scales_window_and_font_proportionally() {
+        let pad = 14;
+        let anchor = CornerZoomAnchor {
+            start_content_w: 600.0,
+            start_content_h: 360.0,
+            start_font_size: 12.0,
+        };
+        // 拖动右下角放大至 1.5 倍
+        let raw = RectI::new(100, 100, 100 + 900 + pad * 2, 100 + 540 + pad * 2);
+        let (adj, font) = compute_terminal_corner_zoom(
+            raw,
+            ResizeEdge::BottomRight,
+            anchor,
+            pad,
+            180.0,
+            96.0,
+            1800.0,
+            1000.0,
+        );
+        assert_eq!(adj.left, 100);
+        assert_eq!(adj.top, 100);
+        assert_eq!(adj.width() - pad * 2, 900);
+        assert_eq!(adj.height() - pad * 2, 540);
+        assert!((font - 18.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn corner_zoom_bottom_left_keeps_top_right_anchored_and_clamps_to_font_bounds() {
+        let pad = 14;
+        let anchor = CornerZoomAnchor {
+            start_content_w: 600.0,
+            start_content_h: 360.0,
+            start_font_size: 12.0,
+        };
+        // 拖动左下角疯狂往外拉到超过最大字号（32pt -> 2.6667x）
+        let right = 2500;
+        let top = 100;
+        let raw = RectI::new(right - 2200 - pad * 2, top, right, top + 1400 + pad * 2);
+        let (adj, font) = compute_terminal_corner_zoom(
+            raw,
+            ResizeEdge::BottomLeft,
+            anchor,
+            pad,
+            180.0,
+            96.0,
+            3000.0,
+            2000.0,
+        );
+        assert_eq!(adj.right, right);
+        assert_eq!(adj.top, top);
+        assert!((font - MAX_FONT_SIZE_PT).abs() < 0.01);
+        // 窗口宽应停在 600 * (32 / 12) = 1600，绝不继续空拉
+        assert_eq!(adj.width() - pad * 2, 1600);
+        assert_eq!(adj.height() - pad * 2, 960);
+
+        // 拖动左下角往内缩小到低于最小字号（6.5pt）
+        let raw_small = RectI::new(right - 100 - pad * 2, top, right, top + 60 + pad * 2);
+        let (adj_small, font_small) = compute_terminal_corner_zoom(
+            raw_small,
+            ResizeEdge::BottomLeft,
+            anchor,
+            pad,
+            180.0,
+            96.0,
+            3000.0,
+            2000.0,
+        );
+        assert_eq!(adj_small.right, right);
+        assert_eq!(adj_small.top, top);
+        assert!((font_small - MIN_FONT_SIZE_PT).abs() < 0.01);
+        assert_eq!(adj_small.width() - pad * 2, 325);
+        assert_eq!(adj_small.height() - pad * 2, 195);
+    }
+
+    #[test]
+    fn wheel_zoom_preserves_aspect_and_clamps_jointly() {
+        let (cw, ch, font) = compute_terminal_wheel_zoom(
+            600.0,
+            360.0,
+            12.0,
+            1.08,
+            180.0,
+            96.0,
+            1800.0,
+            1000.0,
+        );
+        assert!((cw / ch - 600.0 / 360.0).abs() < 1e-4);
+        assert!((font - 12.0 * 1.08).abs() < 1e-3);
+
+        // 接近屏幕上限时宽高同步受限，比例不畸变
+        let (cw2, ch2, font2) = compute_terminal_wheel_zoom(
+            900.0,
+            540.0,
+            18.0,
+            1.5,
+            180.0,
+            96.0,
+            1080.0,
+            800.0,
+        );
+        assert!((cw2 - 1080.0).abs() < 1e-3);
+        assert!((ch2 - 648.0).abs() < 1e-3);
+        assert!((font2 - 21.6).abs() < 1e-3);
+    }
+
+    #[test]
+    fn free_resize_clamps_minimum_without_moving_opposite_edges() {
+        let r = clamp_free_resize_rect(RectI::new(350, 260, 400, 300), ResizeEdge::TopLeft, 200, 120);
+        assert_eq!(r, RectI::new(200, 180, 400, 300));
     }
 }

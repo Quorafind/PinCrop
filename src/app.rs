@@ -6,7 +6,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
 };
@@ -40,8 +40,8 @@ use crate::{
         WM_APP_CHROME_EVENT,
     },
     dashboard::{
-        ActiveFloatItem, ActiveFloatKind, DashboardBridge, SavedBookmarkItem, SavedWorkspaceItem,
-        TargetChromeTabItem, TargetTerminalItem, TargetWindowItem, UiCommand,
+        ActiveFloatItem, ActiveFloatKind, DashboardBridge, FloatLivePreview, SavedBookmarkItem,
+        SavedWorkspaceItem, TargetChromeTabItem, TargetTerminalItem, TargetWindowItem, UiCommand,
         WM_APP_DASHBOARD_CMD, extract_url_domain,
     },
     graphics::device::GraphicsDevice,
@@ -51,6 +51,7 @@ use crate::{
         TerminalKind, TerminalPoller, TerminalSessionInfo, copy_text_to_clipboard,
         discover_terminal_sessions, sample_terminal_tail_lines,
     },
+    updater::{UpdateCheckState, check_latest_release},
     window::{
         float_window::{
             FloatCreateSpec, FloatWindow, WM_APP_BOOKMARK_REQUEST, WM_APP_FLOAT_DESTROYED,
@@ -78,7 +79,7 @@ use crate::{
 
 const HOST_CLASS_NAME: PCWSTR = w!("PinCrop.HostWindow");
 const TIMER_DASHBOARD_SYNC: usize = 901;
-const DASHBOARD_SYNC_MS: u32 = 900;
+const DASHBOARD_SYNC_MS: u32 = 600;
 const TIMER_CHROME_SHORTCUT: usize = 902;
 const CHROME_SHORTCUT_POLL_MS: u32 = 20;
 const CHROME_SHORTCUT_MAX_ATTEMPTS: u8 = 20;
@@ -111,6 +112,7 @@ pub struct App {
     saved_through_ids: Vec<usize>,
     last_sync_sig: (usize, bool, bool, bool, u64),
     preview_gen: Arc<AtomicU64>,
+    update_checking: Arc<AtomicBool>,
 }
 
 impl App {
@@ -185,6 +187,7 @@ impl App {
                 saved_through_ids: Vec::new(),
                 last_sync_sig: (0, false, false, false, 0),
                 preview_gen: Arc::new(AtomicU64::new(0)),
+                update_checking: Arc::new(AtomicBool::new(false)),
             }));
 
             let raw = Rc::into_raw(Rc::clone(&app_rc));
@@ -294,10 +297,17 @@ impl App {
         FloatWindow::set_shadow_enabled_rc(&float_rc, true);
         {
             let mut f = float_rc.borrow_mut();
+            f.set_opacity(0.35);
+            assert!((f.effective_opacity() - 0.35).abs() < 1e-4);
             f.set_interact_enabled(true);
+            assert!((f.effective_opacity() - 1.0).abs() < 1e-4);
+            assert!((f.opacity - 0.35).abs() < 1e-4);
             f.set_interact_mode(crate::input::InputForwardMode::ForegroundSendInput);
             f.set_interact_mode(crate::input::InputForwardMode::BackgroundPostMessage);
             f.set_interact_enabled(false);
+            assert!((f.effective_opacity() - 0.35).abs() < 1e-4);
+            f.set_opacity(1.0);
+            let _ = f.sample_live_preview(true);
         }
         let float_hwnd = float_rc.borrow().hwnd;
         drop(float_rc);
@@ -318,9 +328,16 @@ impl App {
             TerminalWindow::apply_saved_item_rc(&term_rc, &exported_term);
             {
                 let mut t = term_rc.borrow_mut();
+                t.set_opacity(0.40);
+                assert!((t.effective_opacity() - 0.40).abs() < 1e-4);
                 t.set_input_enabled(true);
+                assert!((t.effective_opacity() - 1.0).abs() < 1e-4);
+                assert!((t.opacity - 0.40).abs() < 1e-4);
                 t.scroll_to_bottom();
                 t.set_input_enabled(false);
+                assert!((t.effective_opacity() - 0.40).abs() < 1e-4);
+                t.set_opacity(0.96);
+                let _ = t.sample_live_preview(true);
             }
             let mut tmp_store = WorkspaceStore::default();
             tmp_store.upsert_bookmark(exported_float);
@@ -953,6 +970,68 @@ impl App {
         }
     }
 
+    fn open_external_url(&self, url: &str) {
+        let trimmed = url.trim();
+        if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+            return;
+        }
+        let wide: Vec<u16> = trimmed.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let _ = ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+
+    fn trigger_update_check(&self) {
+        if self.update_checking.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.dashboard.set_update_state(UpdateCheckState::Checking);
+        let flag = Arc::clone(&self.update_checking);
+        let bridge = self.dashboard.clone();
+        let _ = std::thread::Builder::new()
+            .name("pincrop-updater".to_string())
+            .spawn(move || {
+                let result = check_latest_release();
+                bridge.set_update_state(result);
+                flag.store(false, Ordering::Release);
+            });
+    }
+
+    /// 增量采集全部活跃浮窗此刻的实际渲染视图（仅在面板可见且位于「活跃浮窗」页时执行）。
+    fn refresh_active_float_previews(&mut self, force: bool) {
+        let mut live_ids: HashSet<usize> =
+            HashSet::with_capacity(self.floats.len() + self.terminals.len());
+        let mut updates: Vec<(usize, FloatLivePreview)> = Vec::new();
+
+        for f in &self.floats {
+            let id = f.borrow().id;
+            live_ids.insert(id);
+            if let Ok(mut b) = f.try_borrow_mut() {
+                if let Some(preview) = b.sample_live_preview(force) {
+                    updates.push((id, preview));
+                }
+            }
+        }
+        for t in &self.terminals {
+            let id = t.borrow().id;
+            live_ids.insert(id);
+            if let Ok(mut b) = t.try_borrow_mut() {
+                if let Some(preview) = b.sample_live_preview(force) {
+                    updates.push((id, preview));
+                }
+            }
+        }
+
+        self.dashboard.merge_float_previews(&live_ids, updates);
+    }
+
     fn open_chrome_extension_dir(&self) {
         let mut candidates = Vec::new();
         if let Ok(exe) = std::env::current_exe() {
@@ -1187,6 +1266,9 @@ impl App {
                 s.status_notice = Some(msg);
             }
         });
+        if self.dashboard.is_gui_visible() && self.dashboard.is_active_page_visible() {
+            self.refresh_active_float_previews(false);
+        }
     }
 
     fn compute_dashboard_sig(
@@ -1265,6 +1347,8 @@ impl App {
         let sig = self.compute_dashboard_sig(&floats, chrome_connected, has_through);
         if sig != self.last_sync_sig {
             self.sync_dashboard_snapshot(None);
+        } else if self.dashboard.is_active_page_visible() {
+            self.refresh_active_float_previews(false);
         }
     }
 
@@ -1405,6 +1489,7 @@ impl App {
             match cmd {
                 UiCommand::OpenPicker => self.open_picker(),
                 UiCommand::RefreshTargets => self.refresh_dashboard_targets(),
+                UiCommand::RefreshActivePreviews => self.refresh_active_float_previews(false),
                 UiCommand::CreateForTerminal {
                     shell_pid,
                     shell_name,
@@ -1610,6 +1695,12 @@ impl App {
                 }
                 UiCommand::ResetHotkeys => {
                     self.reset_hotkeys_to_default();
+                }
+                UiCommand::CheckForUpdates => {
+                    self.trigger_update_check();
+                }
+                UiCommand::OpenExternalUrl(url) => {
+                    self.open_external_url(&url);
                 }
                 UiCommand::CopyText(text) => {
                     let _ = copy_text_to_clipboard(self.host_hwnd, &text);

@@ -8,6 +8,7 @@ mod graphics;
 mod input;
 mod math;
 mod terminal;
+mod updater;
 mod window;
 mod workspace;
 

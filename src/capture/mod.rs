@@ -1,9 +1,9 @@
 pub mod chrome_tab;
 pub mod wgc;
 
-use windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView;
+use windows::Win32::Graphics::Direct3D11::{ID3D11ShaderResourceView, ID3D11Texture2D};
 
-use crate::chrome::ChromeTabCommand;
+use crate::chrome::{ChromeRawFrame, ChromeTabCommand};
 
 /// 浮窗统一采集源抽象：支持原生 WGC 窗口/显示器采集与 Chrome 扩展标签页视频流。
 pub enum FloatCapture {
@@ -35,6 +35,27 @@ impl FloatCapture {
         match self {
             Self::Wgc(c) => c.latest_srv(),
             Self::ChromeTab(c) => c.latest_srv(),
+        }
+    }
+
+    pub fn latest_wgc_texture(&self) -> Option<(ID3D11Texture2D, u32, u32, u64)> {
+        match self {
+            Self::Wgc(c) => c.latest_texture_with_seq(),
+            Self::ChromeTab(_) => None,
+        }
+    }
+
+    pub fn latest_chrome_meta(&self) -> Option<(u64, u32, u32)> {
+        match self {
+            Self::ChromeTab(c) => c.latest_raw_meta(),
+            Self::Wgc(_) => None,
+        }
+    }
+
+    pub fn latest_chrome_frame(&self) -> Option<ChromeRawFrame> {
+        match self {
+            Self::ChromeTab(c) => c.latest_raw_frame(),
+            Self::Wgc(_) => None,
         }
     }
 

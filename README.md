@@ -10,6 +10,7 @@
   <img alt="Rust" src="https://img.shields.io/badge/Rust-Edition%202024-DEA584?style=flat-square" />
   <img alt="UI" src="https://img.shields.io/badge/Dashboard-CPUI%20Pure%20CPU-22C55E?style=flat-square" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT-3B82F6?style=flat-square" />
+  <a href="https://linux.do/"><img alt="LINUX DO" src="https://img.shields.io/badge/Community-LINUX%20DO-1E293B?style=flat-square" /></a>
 </p>
 
 ![PinCrop 观测 AI 输出画中画实战场景](docs/images/showcase-ai-pip.png)
@@ -60,7 +61,7 @@
 
 | 能力模块 | 核心亮点 |
 | --- | --- |
-| **CPUI 纯色管理工作台** | 基于 [CPUI](https://github.com/DEEIX-AI/cpui) 纯 CPU 渲染，一体化暗色 Win32 标题栏；4 页导航（活跃浮窗 / 新建捕获 / 工作区与收藏 / 快捷键与手势）；全局快捷键支持面板内直接按键录制 |
+| **CPUI 纯色管理工作台** | 基于 [CPUI](https://github.com/DEEIX-AI/cpui) 纯 CPU 渲染，一体化暗色 Win32 标题栏；活跃浮窗支持真实裁剪画面实时预览；侧栏顶部一键屏幕拾取，右上角设置弹窗集成快捷键录制、零依赖检测更新与关于信息 |
 | **AI / Terminal 专属跟踪** | 枚举全部 Windows Terminal 标签页/分屏与独立控制台；**后台/最小化持续流式矢量刷新**；支持行列网格吸附局部裁剪（底部自动跟随最新输出）、2000 行增量回滚历史、字符级划选复制、`Ctrl + 单击` 打开链接、原生中文 IME 跟随光标原地输入（自动适配普通控制台与 Claude Code / TUI VT Raw 模式） |
 | **Chrome 网页后台局部投送** | 配套 Manifest V3 扩展（`chrome-extension/`），本机回环 `127.0.0.1:43827` 通信；支持 `Alt + Shift + P` 自由框选局部区域或 `Shift + 单击` 锁定 DOM 元素自动追踪；**切走标签页后台持续刷新**；双击浮窗不切标签即可滚动、点击、划选复制与输入中文 |
 | **WGC 零拷贝多窗画中画** | 支持**同一源窗口多次不同局部裁剪并发悬浮**、按程序创建（默认「跟随程序活跃窗口」热切换）或 `Ctrl + Alt + N` 多屏拾取器框选屏幕/窗口相对区域；DirectComposition 硬件预乘 Alpha 圆角、双层柔和阴影、八方向缩放悬停边角发亮 |
@@ -177,10 +178,10 @@ PinCrop/
 
 ### 方式一：直接下载 Release 绿色包（推荐）
 
-1. 前往本仓库 **[Releases 页面](https://github.com/Quorafind/PinCrop/releases/latest)** 下载最新压缩包：`PinCrop-v0.2.0-windows-x64.zip`。
+1. 前往本仓库 **[Releases 页面](https://github.com/Quorafind/PinCrop/releases/latest)** 下载最新压缩包：`PinCrop-v0.3.0-windows-x64.zip`。
 2. 解压至任意文件夹，直接双击 **`pincrop.exe`** 即可运行（无需安装任何运行库，支持 Windows 10 1903+ / Windows 11 x64）。
 3. **（可选）启用 Chrome 网页后台局部投送**：
-   - 点击 PinCrop 顶部标题栏右上角的 **🌐 浏览器图标**（或托盘菜单 →「打开 Chrome 扩展目录」），自动定位压缩包自带的 `chrome-extension/` 文件夹（也可在 Release 页面按需单独下载 `PinCrop-chrome-extension-v0.2.0.zip`）；
+   - 点击 PinCrop 顶部标题栏右上角的 **🌐 浏览器图标**（或托盘菜单 →「打开 Chrome 扩展目录」），自动定位压缩包自带的 `chrome-extension/` 文件夹（也可在 Release 页面按需单独下载 `PinCrop-chrome-extension-v0.3.0.zip`）；
    - 在 Chrome / Edge 地址栏打开 `chrome://extensions`，右上角开启 **「开发者模式」** → 点击 **「加载已解压的扩展程序」** → 选择该 `chrome-extension` 文件夹即可自动连上 PinCrop（标题栏地球图标亮起翠绿）。
 
 ### 方式二：从源码编译
@@ -205,7 +206,7 @@ cargo build --release
 
 ## 快捷键与手势速查
 
-### 全局快捷键（可在工作台「快捷键与手势」页点击录制修改）
+### 全局快捷键（可在工作台右上角「设置 → 快捷键与手势」点击录制修改）
 
 | 默认快捷键 | 功能 |
 | --- | --- |
@@ -219,8 +220,8 @@ cargo build --release
 
 - **双击浮窗**：进入 / 退出交互模式（亮起翠绿边框；终端浮窗支持滚轮翻历史、划选复制与中文输入，普通/网页浮窗支持反向键鼠操作）
 - **左键拖拽**：移动浮窗（交互态按住 `Alt + 拖拽` 或拖顶部标题/胶囊栏移窗）
-- **边缘 / 四角拖拽**：缩放浮窗（悬停自动高亮发亮；普通画中画默认等比，按住 `Shift` 自由比例）
-- **滚轮**：观察态缩放浮窗；交互态下转发滚轮或翻看终端历史（`Alt + 滚轮` 独立调节终端字号）
+- **四角 / 边缘拖拽**：悬停自动高亮发亮；普通/网页浮窗默认等比缩放（按住 `Shift` 自由比例）；终端浮窗**拖四角等比缩放文字与窗口**，**拖四边或按住 `Shift` 拖角**自由调整可视行列
+- **滚轮**：观察态等比缩放浮窗（终端同步缩放字号）；交互态下转发滚轮或翻看终端历史（终端 `Shift + 滚轮` 整体等比缩放，`Alt + 滚轮` 独立调节字号）
 - **`Ctrl + 滚轮`**：平滑调节不透明度（`20% ~ 100%`）
 - **左键单击系统托盘图标**：一键唤出 / 收起 CPUI 桌面工作台；**右键单击托盘或浮窗**：打开完整菜单
 
@@ -230,8 +231,9 @@ cargo build --release
 
 - **高权限 / 远控类窗口输入**：部分采用底层 Raw Input / 全局键盘钩子或以管理员权限运行的远程桌面客户端（受 Windows UIPI 与前后台焦点策略限制）无法在纯后台接收常规 Win32 键盘消息；对于此类窗口，PinCrop 默认保持**纯后台静默画中画观察（不弹窗抢屏、不闪烁）**，或建议搭配本地 Windows Terminal `ssh` + PinCrop 终端跟踪模式获得 100% 无损后台交互体验。
 
-## 致谢与灵感来源
+## 社区与致谢
 
+- **[LINUX DO](https://linux.do/)** — 本项目在 [LINUX DO](https://linux.do/) 社区开源分享，欢迎前往交流反馈、提出建议与分享使用体验。
 - **[CPUI](https://github.com/DEEIX-AI/cpui)** — 提供了零 GPU、极简高性能的纯 CPU Rust 原生 UI 引擎，让 PinCrop 桌面工作台保持极致轻盈。
 - **[OnTopReplica](https://github.com/LorenzCK/OnTopReplica)** — Windows 端早期实时窗口局部置顶复制的经典先驱。
 - **[Microsoft PowerToys — Crop And Lock](https://learn.microsoft.com/en-us/windows/powertoys/crop-and-lock)** — 微软官方窗口裁剪与置顶工具，启发了我们对多裁剪并发场景的深入改进。

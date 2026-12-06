@@ -3,11 +3,17 @@
 
 use std::{cell::RefCell, rc::Rc, sync::Once};
 
+use cpui::Bitmap;
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
+            Direct3D11::{
+                D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+                D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Texture2D,
+            },
             Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+            Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
             Gdi::{
                 GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
                 MonitorFromWindow, ScreenToClient,
@@ -61,6 +67,7 @@ use crate::{
         wgc::{CaptureTarget, WM_APP_CAPTURE_CLOSED, WM_APP_FRAME_READY, WgcCapture},
     },
     chrome::{ChromeBridge, ChromeTabCommand},
+    dashboard::FloatLivePreview,
     graphics::{
         device::GraphicsDevice,
         renderer::{
@@ -80,6 +87,10 @@ use crate::{
     window::{
         virtual_desktop::VirtualDesktopHelper,
         window_list::{find_best_window_for_app, query_window_app},
+        window_thumb::{
+            LIVE_PREVIEW_HEIGHT, LIVE_PREVIEW_WIDTH, downsample_bgra_strided_to_letterbox_rgba,
+            downsample_rgba_to_letterbox_rgba,
+        },
     },
     workspace::{SavedItem, SavedSource, strip_float_title_decorations},
 };
@@ -145,6 +156,7 @@ pub struct FloatWindow {
     renderer: FloatRenderer,
     pub crop_uv: CropUv,
     pub opacity: f32,
+    edit_opacity_boost: bool,
     pub interact_enabled: bool,
     pub interact_mode: InputForwardMode,
     pub paused: bool,
@@ -177,6 +189,8 @@ pub struct FloatWindow {
     chrome_drag_start: Option<(i32, i32)>,
     chrome_pending_surrogate: Option<u16>,
     chrome_suppress_ctrl_c_char: bool,
+    preview_staging: Option<(ID3D11Texture2D, u32, u32)>,
+    last_preview_sig: Option<(u64, u32, u32, u32, u32)>,
 }
 
 impl FloatWindow {
@@ -321,6 +335,7 @@ impl FloatWindow {
             renderer,
             crop_uv: effective_crop_uv,
             opacity: 1.0,
+            edit_opacity_boost: false,
             interact_enabled: false,
             interact_mode: default_interact_mode,
             paused: false,
@@ -353,6 +368,8 @@ impl FloatWindow {
             chrome_drag_start: None,
             chrome_pending_surrogate: None,
             chrome_suppress_ctrl_c_char: false,
+            preview_staging: None,
+            last_preview_sig: None,
         }));
 
         let raw_ptr = Rc::into_raw(Rc::clone(&float_rc));
@@ -465,6 +482,7 @@ impl FloatWindow {
             renderer,
             crop_uv: CropUv::FULL,
             opacity: 1.0,
+            edit_opacity_boost: false,
             interact_enabled: false,
             interact_mode: InputForwardMode::BackgroundPostMessage,
             paused: false,
@@ -497,6 +515,8 @@ impl FloatWindow {
             chrome_drag_start: None,
             chrome_pending_surrogate: None,
             chrome_suppress_ctrl_c_char: false,
+            preview_staging: None,
+            last_preview_sig: None,
         }));
 
         let raw_ptr = Rc::into_raw(Rc::clone(&float_rc));
@@ -507,6 +527,138 @@ impl FloatWindow {
         float_rc.borrow().capture.set_cursor_capture(false);
         float_rc.borrow().render_now();
         Ok(float_rc)
+    }
+
+    /// 采样本浮窗此刻实际渲染的裁剪画面（16:9 `Bitmap`）。若帧序号与裁剪区均未变化则返回 `None`，实现零冗余开销。
+    pub fn sample_live_preview(&mut self, force: bool) -> Option<FloatLivePreview> {
+        let compute_crop_box = |w: u32, h: u32, uv: CropUv| -> Option<(u32, u32, u32, u32)> {
+            if w < 2 || h < 2 {
+                return None;
+            }
+            let cx = ((uv.u0.clamp(0.0, 1.0) * w as f32).floor() as u32).min(w - 2);
+            let cy = ((uv.v0.clamp(0.0, 1.0) * h as f32).floor() as u32).min(h - 2);
+            let rx = ((uv.u1.clamp(0.0, 1.0) * w as f32).ceil() as u32).clamp(cx + 2, w);
+            let ry = ((uv.v1.clamp(0.0, 1.0) * h as f32).ceil() as u32).clamp(cy + 2, h);
+            Some((cx, cy, rx - cx, ry - cy))
+        };
+
+        // 1. Chrome 网页浮窗：直接基于 CPU 侧原始 RGBA 帧裁剪下采样（零 GPU 拷贝）
+        if let Some((seq, fw, fh)) = self.capture.latest_chrome_meta() {
+            let (cx, cy, cw, ch) = compute_crop_box(fw, fh, self.crop_uv)?;
+            let sig = (seq, cx, cy, cw, ch);
+            if !force && self.last_preview_sig == Some(sig) {
+                return None;
+            }
+            let frame = self.capture.latest_chrome_frame()?;
+            let rgba = downsample_rgba_to_letterbox_rgba(
+                &frame.rgba,
+                frame.width,
+                frame.height,
+                (cx, cy, cw, ch),
+                LIVE_PREVIEW_WIDTH,
+                LIVE_PREVIEW_HEIGHT,
+            )?;
+            let bmp = Bitmap::from_rgba(LIVE_PREVIEW_WIDTH, LIVE_PREVIEW_HEIGHT, rgba)?;
+            self.last_preview_sig = Some(sig);
+            return Some(FloatLivePreview::Image(bmp));
+        }
+
+        // 2. WGC 窗口 / 显示器浮窗：仅将裁剪子矩形拷回复用 Staging 纹理并下采样
+        let (src_tex, tw, th, seq) = self.capture.latest_wgc_texture()?;
+        let (cx, cy, cw, ch) = compute_crop_box(tw, th, self.crop_uv)?;
+        let sig = (seq, cx, cy, cw, ch);
+        if !force && self.last_preview_sig == Some(sig) {
+            return None;
+        }
+
+        let need_alloc = self
+            .preview_staging
+            .as_ref()
+            .is_none_or(|(_, sw, sh)| *sw != cw || *sh != ch);
+        if need_alloc {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: cw,
+                Height: ch,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut staging = None;
+            if unsafe {
+                self.gfx
+                    .d3d_device
+                    .CreateTexture2D(&desc, None, Some(&mut staging))
+            }
+            .is_err()
+            {
+                return None;
+            }
+            self.preview_staging = staging.map(|t| (t, cw, ch));
+        }
+
+        let (staging, _, _) = self.preview_staging.as_ref()?;
+        let src_box = D3D11_BOX {
+            left: cx,
+            top: cy,
+            front: 0,
+            right: cx + cw,
+            bottom: cy + ch,
+            back: 1,
+        };
+
+        let rgba = unsafe {
+            self.gfx.d3d_context.CopySubresourceRegion(
+                staging,
+                0,
+                0,
+                0,
+                0,
+                &src_tex,
+                0,
+                Some(&src_box),
+            );
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            if self
+                .gfx
+                .d3d_context
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .is_err()
+            {
+                return None;
+            }
+            let pitch = mapped.RowPitch as usize;
+            let total_bytes = pitch
+                .saturating_mul((ch as usize).saturating_sub(1))
+                .saturating_add((cw as usize).saturating_mul(4));
+            let res = if !mapped.pData.is_null() && total_bytes > 0 {
+                let slice = std::slice::from_raw_parts(mapped.pData as *const u8, total_bytes);
+                downsample_bgra_strided_to_letterbox_rgba(
+                    slice,
+                    cw,
+                    ch,
+                    pitch,
+                    (0, 0, cw, ch),
+                    LIVE_PREVIEW_WIDTH,
+                    LIVE_PREVIEW_HEIGHT,
+                )
+            } else {
+                None
+            };
+            self.gfx.d3d_context.Unmap(staging, 0);
+            res
+        }?;
+
+        let bmp = Bitmap::from_rgba(LIVE_PREVIEW_WIDTH, LIVE_PREVIEW_HEIGHT, rgba)?;
+        self.last_preview_sig = Some(sig);
+        Some(FloatLivePreview::Image(bmp))
     }
 
     pub fn chrome_tab_id(&self) -> Option<u32> {
@@ -679,7 +831,16 @@ impl FloatWindow {
         self.render_now();
     }
 
+    pub fn effective_opacity(&self) -> f32 {
+        if self.edit_opacity_boost && (self.interact_enabled || self.cropping_mode) {
+            1.0
+        } else {
+            self.opacity
+        }
+    }
+
     pub fn set_opacity(&mut self, opacity: f32) {
+        self.edit_opacity_boost = false;
         self.opacity = opacity.clamp(0.20, 1.0);
         self.render_now();
     }
@@ -830,6 +991,11 @@ impl FloatWindow {
             self.set_click_through(false);
         }
         self.interact_enabled = enabled;
+        if enabled {
+            self.edit_opacity_boost = true;
+        } else if !self.cropping_mode {
+            self.edit_opacity_boost = false;
+        }
         self.forward_dragging = false;
         self.fg_down_client = None;
         self.fg_down_screen = None;
@@ -935,6 +1101,7 @@ impl FloatWindow {
             self.hovered_edge = [0.0; 4];
             self.hud_hovered = None;
             self.cropping_mode = false;
+            self.edit_opacity_boost = false;
             self.crop_anchor = None;
             self.crop_drag_rect = None;
         }
@@ -994,6 +1161,7 @@ impl FloatWindow {
             self.set_click_through(false);
         }
         self.cropping_mode = true;
+        self.edit_opacity_boost = true;
         self.hovered_edge = [0.0; 4];
         self.crop_anchor = None;
         self.crop_drag_rect = None;
@@ -1003,6 +1171,9 @@ impl FloatWindow {
 
     fn finish_crop_mode(&mut self) {
         self.cropping_mode = false;
+        if !self.interact_enabled {
+            self.edit_opacity_boost = false;
+        }
         self.crop_anchor = None;
         self.crop_drag_rect = None;
         self.sync_interact_focus_and_style();
@@ -1143,7 +1314,7 @@ impl FloatWindow {
 
         let params = RenderParams {
             crop_uv: self.crop_uv,
-            opacity: self.opacity,
+            opacity: self.effective_opacity(),
             interact_enabled: self.interact_enabled,
             paused: self.paused,
             click_through: self.click_through,
@@ -2994,7 +3165,7 @@ unsafe extern "system" fn float_wnd_proc(
             if (keys & MK_CONTROL_FLAG) != 0 {
                 if let Ok(mut f) = float_rc.try_borrow_mut() {
                     let step = if delta > 0 { 0.05 } else { -0.05 };
-                    let next = f.opacity + step;
+                    let next = f.effective_opacity() + step;
                     f.set_opacity(next);
                 }
             } else {

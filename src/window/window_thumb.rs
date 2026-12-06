@@ -22,6 +22,8 @@ use windows::Win32::{
 
 pub const THUMB_WIDTH: u32 = 320;
 pub const THUMB_HEIGHT: u32 = 180;
+pub const LIVE_PREVIEW_WIDTH: u32 = 288;
+pub const LIVE_PREVIEW_HEIGHT: u32 = 162;
 
 /// Win32 `PW_RENDERFULLCONTENT`（支持 DWM 合成与 Chrome / Electron / DirectComposition 现代应用）。
 const PW_RENDERFULLCONTENT_FLAG: u32 = 0x0000_0002;
@@ -171,11 +173,73 @@ pub fn downsample_bgra_to_letterbox_rgba(
     dst_w: u32,
     dst_h: u32,
 ) -> Option<Vec<u8>> {
+    let stride = (src_w as usize).checked_mul(4)?;
+    downsample_pixels_to_letterbox_rgba(
+        src_bgra, src_w, src_h, stride, crop, dst_w, dst_h, true, true,
+    )
+}
+
+/// 将带行步距（如 D3D11 Staging 纹理 `RowPitch`）的 BGRA 缓冲按裁剪子矩形下采样为 RGBA 位图。
+pub fn downsample_bgra_strided_to_letterbox_rgba(
+    src_bgra: &[u8],
+    src_w: u32,
+    src_h: u32,
+    src_stride_bytes: usize,
+    crop: (u32, u32, u32, u32),
+    dst_w: u32,
+    dst_h: u32,
+) -> Option<Vec<u8>> {
+    downsample_pixels_to_letterbox_rgba(
+        src_bgra,
+        src_w,
+        src_h,
+        src_stride_bytes,
+        crop,
+        dst_w,
+        dst_h,
+        true,
+        false,
+    )
+}
+
+/// 将紧致 RGBA 缓冲（如 Chrome 扩展视频帧）按裁剪子矩形下采样为 letterbox RGBA 位图。
+pub fn downsample_rgba_to_letterbox_rgba(
+    src_rgba: &[u8],
+    src_w: u32,
+    src_h: u32,
+    crop: (u32, u32, u32, u32),
+    dst_w: u32,
+    dst_h: u32,
+) -> Option<Vec<u8>> {
+    let stride = (src_w as usize).checked_mul(4)?;
+    downsample_pixels_to_letterbox_rgba(
+        src_rgba, src_w, src_h, stride, crop, dst_w, dst_h, false, false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn downsample_pixels_to_letterbox_rgba(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    src_stride_bytes: usize,
+    crop: (u32, u32, u32, u32),
+    dst_w: u32,
+    dst_h: u32,
+    is_bgra: bool,
+    reject_blank: bool,
+) -> Option<Vec<u8>> {
     if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
         return None;
     }
-    let expected = (src_w as usize).checked_mul(src_h as usize)?.checked_mul(4)?;
-    if src_bgra.len() < expected {
+    let min_row_bytes = (src_w as usize).checked_mul(4)?;
+    if src_stride_bytes < min_row_bytes {
+        return None;
+    }
+    let required_bytes = src_stride_bytes
+        .checked_mul((src_h - 1) as usize)?
+        .checked_add(min_row_bytes)?;
+    if src.len() < required_bytes {
         return None;
     }
 
@@ -201,14 +265,15 @@ pub fn downsample_bgra_to_letterbox_rgba(
     let mut non_black_pixels = 0usize;
     let step_x = cw as f32 / fit_w as f32;
     let step_y = ch as f32 / fit_h as f32;
+    let (r_off, b_off) = if is_bgra { (2usize, 0usize) } else { (0usize, 2usize) };
 
     for dy in 0..fit_h {
         let sy0 = cy as f32 + dy as f32 * step_y;
         let sy1 = (sy0 + step_y * 0.5).min((cy + ch - 1) as f32);
         let y0 = (sy0 as u32).min(src_h - 1) as usize;
         let y1 = (sy1 as u32).min(src_h - 1) as usize;
-        let row0 = y0 * (src_w as usize);
-        let row1 = y1 * (src_w as usize);
+        let row0 = y0 * src_stride_bytes;
+        let row1 = y1 * src_stride_bytes;
         let dst_row = ((off_y + dy) as usize) * (dst_w as usize);
 
         for dx in 0..fit_w {
@@ -217,25 +282,25 @@ pub fn downsample_bgra_to_letterbox_rgba(
             let x0 = (sx0 as u32).min(src_w - 1) as usize;
             let x1 = (sx1 as u32).min(src_w - 1) as usize;
 
-            let i00 = (row0 + x0) * 4;
-            let i01 = (row0 + x1) * 4;
-            let i10 = (row1 + x0) * 4;
-            let i11 = (row1 + x1) * 4;
+            let i00 = row0 + x0 * 4;
+            let i01 = row0 + x1 * 4;
+            let i10 = row1 + x0 * 4;
+            let i11 = row1 + x1 * 4;
 
-            let b = ((src_bgra[i00] as u32
-                + src_bgra[i01] as u32
-                + src_bgra[i10] as u32
-                + src_bgra[i11] as u32)
+            let r = ((src[i00 + r_off] as u32
+                + src[i01 + r_off] as u32
+                + src[i10 + r_off] as u32
+                + src[i11 + r_off] as u32)
                 >> 2) as u8;
-            let g = ((src_bgra[i00 + 1] as u32
-                + src_bgra[i01 + 1] as u32
-                + src_bgra[i10 + 1] as u32
-                + src_bgra[i11 + 1] as u32)
+            let g = ((src[i00 + 1] as u32
+                + src[i01 + 1] as u32
+                + src[i10 + 1] as u32
+                + src[i11 + 1] as u32)
                 >> 2) as u8;
-            let r = ((src_bgra[i00 + 2] as u32
-                + src_bgra[i01 + 2] as u32
-                + src_bgra[i10 + 2] as u32
-                + src_bgra[i11 + 2] as u32)
+            let b = ((src[i00 + b_off] as u32
+                + src[i01 + b_off] as u32
+                + src[i10 + b_off] as u32
+                + src[i11 + b_off] as u32)
                 >> 2) as u8;
 
             if (r | g | b) != 0 {
@@ -250,8 +315,8 @@ pub fn downsample_bgra_to_letterbox_rgba(
         }
     }
 
-    // 若全部像素都是 0（未绘制/纯黑空表面），判定为采样不可用
-    if non_black_pixels < 8 {
+    // 静态 PrintWindow 采样若全部像素都是 0（未绘制/纯黑空表面），判定为采样不可用
+    if reject_blank && non_black_pixels < 8 {
         return None;
     }
 
@@ -284,5 +349,38 @@ mod tests {
         // 全零画面应被识别并拒绝
         let blank = vec![0u8; 40 * 40 * 4];
         assert!(downsample_bgra_to_letterbox_rgba(&blank, 40, 40, (0, 0, 40, 40), 32, 18).is_none());
+
+        // RGBA 模式保留通道顺序且允许活跃实时画面的暗色帧
+        let mut rgba_src = vec![0u8; 20 * 20 * 4];
+        for px in rgba_src.chunks_exact_mut(4) {
+            px.copy_from_slice(&[200, 90, 30, 255]);
+        }
+        let rgba_out = downsample_rgba_to_letterbox_rgba(&rgba_src, 20, 20, (2, 2, 16, 16), 32, 18)
+            .expect("valid rgba crop");
+        assert_eq!(&rgba_out[center..center + 4], &[200, 90, 30, 255]);
+
+        // 带行步距 padding 的 BGRA 纹理应正确跳过行尾对齐字节
+        let stride = 20 * 4 + 16;
+        let mut strided = vec![0u8; stride * 20];
+        for y in 0..20 {
+            for x in 0..20 {
+                let off = y * stride + x * 4;
+                strided[off] = 60;      // B
+                strided[off + 1] = 180; // G
+                strided[off + 2] = 90;  // R
+                strided[off + 3] = 255;
+            }
+        }
+        let strided_out = downsample_bgra_strided_to_letterbox_rgba(
+            &strided,
+            20,
+            20,
+            stride,
+            (0, 0, 20, 20),
+            32,
+            18,
+        )
+        .expect("strided bgra");
+        assert_eq!(&strided_out[center..center + 4], &[90, 180, 60, 255]);
     }
 }

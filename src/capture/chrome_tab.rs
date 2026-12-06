@@ -90,6 +90,18 @@ impl ChromeTabCapture {
         self.bridge.send_command(cmd)
     }
 
+    /// 返回当前已缓存原始 RGBA 帧的序号与尺寸（零克隆，用于活跃浮窗预览脏检查）。
+    pub fn latest_raw_meta(&self) -> Option<(u64, u32, u32)> {
+        let guard = self.slot.lock().ok()?;
+        let f = guard.as_ref()?;
+        Some((f.seq, f.width, f.height))
+    }
+
+    /// 取出最新 CPU 侧原始 RGBA 帧供活跃浮窗实时预览下采样。
+    pub fn latest_raw_frame(&self) -> Option<ChromeRawFrame> {
+        self.slot.lock().ok().and_then(|g| g.clone())
+    }
+
     /// 若有新 RGBA 帧到达则按需上传至 D3D11 纹理，返回最新 SRV 与纹理尺寸。
     pub fn latest_srv(&self) -> Option<(ID3D11ShaderResourceView, u32, u32)> {
         let pending = self.slot.lock().ok().and_then(|g| g.clone());

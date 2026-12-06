@@ -2,7 +2,7 @@
 
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use windows::{
@@ -84,6 +84,7 @@ pub struct WgcCapture {
     paused: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
     frame_pending: Arc<AtomicBool>,
+    frame_seq: Arc<AtomicU64>,
     initial_size: (u32, u32),
 }
 
@@ -127,6 +128,7 @@ impl WgcCapture {
         let paused = Arc::new(AtomicBool::new(false));
         let stopped = Arc::new(AtomicBool::new(false));
         let frame_pending = Arc::new(AtomicBool::new(false));
+        let frame_seq = Arc::new(AtomicU64::new(0));
 
         let notify_raw = notify_hwnd.0 as usize;
 
@@ -138,6 +140,7 @@ impl WgcCapture {
         let cb_paused = Arc::clone(&paused);
         let cb_stopped = Arc::clone(&stopped);
         let cb_pending = Arc::clone(&frame_pending);
+        let cb_seq = Arc::clone(&frame_seq);
 
         let frame_token = frame_pool.FrameArrived(&TypedEventHandler::new(
             move |pool: windows::core::Ref<Direct3D11CaptureFramePool>, _| {
@@ -215,6 +218,7 @@ impl WgcCapture {
                                             Some(&src_box),
                                         );
                                     }
+                                    cb_seq.fetch_add(1, Ordering::Release);
                                 }
                             }
                         }
@@ -271,6 +275,7 @@ impl WgcCapture {
             paused,
             stopped,
             frame_pending,
+            frame_seq,
             initial_size: (init_size.Width as u32, init_size.Height as u32),
         })
     }
@@ -295,12 +300,12 @@ impl WgcCapture {
         Some((f.srv.clone(), f.width, f.height))
     }
 
-    /// 获取最新锁存帧的底层纹理（供后续阶段二离线 OCR 直接桥接使用）。
-    #[allow(dead_code)]
-    pub fn latest_texture(&self) -> Option<(ID3D11Texture2D, u32, u32)> {
+    /// 获取最新锁存帧的底层纹理与帧序号（供工作台活跃浮窗实时渲染视图按需增量采样）。
+    pub fn latest_texture_with_seq(&self) -> Option<(ID3D11Texture2D, u32, u32, u64)> {
         let guard = self.state.lock().ok()?;
         let f = guard.latest.as_ref()?;
-        Some((f.texture.clone(), f.width, f.height))
+        let seq = self.frame_seq.load(Ordering::Acquire);
+        Some((f.texture.clone(), f.width, f.height, seq))
     }
 }
 

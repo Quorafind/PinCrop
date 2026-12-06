@@ -36,10 +36,11 @@ use windows::core::BOOL;
 
 use crate::{
     dashboard::bridge::{
-        ActiveFloatItem, ActiveFloatKind, DashboardBridge, DashboardSnapshot, TargetWindowItem,
-        UiCommand,
+        ActiveFloatItem, ActiveFloatKind, DashboardBridge, DashboardSnapshot, FloatLivePreview,
+        TargetWindowItem, TerminalPreviewLine, UiCommand,
     },
     terminal::TerminalKind,
+    updater::{APP_VERSION, RELEASES_PAGE_URL, REPO_URL, UpdateCheckState},
     window::{
         hotkey::{HotkeyAction, HotkeyBinding, HotkeyConfig},
         window_thumb::WindowPreviewState,
@@ -49,6 +50,7 @@ use crate::{
 const WINDOW_TITLE: &str = "PinCrop";
 const TITLE_BAR_HEIGHT: f32 = 36.0;
 const DEFAULT_VISIBLE_CHROME_TABS: usize = 10;
+const SETTINGS_DIALOG_KEY: &str = "pincrop-settings";
 
 // 保存被 Win32 一体化标题栏子类化替换前的原始 winit WndProc 地址
 static PREV_WNDPROC: AtomicIsize = AtomicIsize::new(0);
@@ -125,7 +127,13 @@ enum NavPage {
     Active,
     Capture,
     Workspaces,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
     Shortcuts,
+    Updates,
+    About,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,6 +222,9 @@ pub struct DashboardApp {
     bridge: DashboardBridge,
     page: NavPage,
     prev_page: NavPage,
+    settings_tab: SettingsTab,
+    prev_settings_tab: SettingsTab,
+    settings_was_open: bool,
     capture_filter: CaptureFilter,
     show_all_chrome_tabs: bool,
     search_query: String,
@@ -227,6 +238,8 @@ pub struct DashboardApp {
     test_scroll_to_end: bool,
     #[cfg(test)]
     test_rects: Option<(cpui::Rect, cpui::Rect)>,
+    #[cfg(test)]
+    test_open_settings: bool,
 }
 
 impl DashboardApp {
@@ -235,6 +248,9 @@ impl DashboardApp {
             bridge,
             page: NavPage::Active,
             prev_page: NavPage::Active,
+            settings_tab: SettingsTab::Shortcuts,
+            prev_settings_tab: SettingsTab::Shortcuts,
+            settings_was_open: false,
             capture_filter: CaptureFilter::All,
             show_all_chrome_tabs: false,
             search_query: String::new(),
@@ -248,6 +264,8 @@ impl DashboardApp {
             test_scroll_to_end: false,
             #[cfg(test)]
             test_rects: None,
+            #[cfg(test)]
+            test_open_settings: false,
         }
     }
 
@@ -280,7 +298,7 @@ impl DashboardApp {
         }
     }
 
-    fn render_title_bar(&self, ui: &mut Ui<'_>, snap: &DashboardSnapshot) {
+    fn render_title_bar(&mut self, ui: &mut Ui<'_>, snap: &DashboardSnapshot) {
         let t = ui.theme();
         let clear = Color::hex(0x000000).alpha(0.0);
         let win_hover = Color::hex(0x252B38);
@@ -290,6 +308,8 @@ impl DashboardApp {
         let is_maximized = self
             .native_hwnd
             .is_some_and(|h| unsafe { IsZoomed(h).as_bool() });
+        let settings_open = ui.is_dialog_open(SETTINGS_DIALOG_KEY);
+        let has_update = matches!(snap.update_state, UpdateCheckState::UpdateAvailable(_));
 
         ui.row()
             .w_fill()
@@ -298,19 +318,54 @@ impl DashboardApp {
             .items_center()
             .drag_window()
             .children(|ui| {
-                // 左侧品牌标识 + 应用名 + 副标题（留白与文字区均可直接拖动窗口 / 双击最大化）
+                // 左侧品牌标识 + 应用名（极简去副标题，留白与文字区均可直接拖动窗口 / 双击最大化）
                 ui.row().items_center().pl(12).gap(8).children(|ui| {
                     if let Some(icon) = &self.brand_icon {
                         ui.image(icon).size(16, 16);
                     }
                     ui.text("PinCrop").font_bold();
-                    ui.text("画中画浮窗工作台").muted().text_sm();
                 });
 
                 ui.spacer();
 
-                // 右侧：浏览器连接状态图标（悬浮提示已连接/未连接） + 分隔线 + Win11 三键
+                // 右侧：设置按钮 + 浏览器连接状态图标 + 分隔线 + Win11 三键
                 ui.row().items_center().h_fill().children(|ui| {
+                    let settings_tip = if has_update {
+                        "设置 · 发现新版本可用"
+                    } else {
+                        "设置（快捷键与手势 / 检测更新 / 关于）"
+                    };
+                    if ui
+                        .add(TitleBarIconButton {
+                            icon: IconName::Gear,
+                            icon_size: 15.0,
+                            w: 28.0,
+                            h: 26.0,
+                            radius: 5.0,
+                            bg: if settings_open { win_hover } else { clear },
+                            hover_bg: win_hover,
+                            active_bg: win_active,
+                            fg: if settings_open {
+                                t.foreground
+                            } else {
+                                t.muted_foreground
+                            },
+                            hover_fg: t.foreground,
+                            status_dot: has_update.then_some(t.accent),
+                            pointer_cursor: true,
+                        })
+                        .tooltip(settings_tip)
+                        .clicked()
+                    {
+                        if settings_open {
+                            ui.close_dialog(SETTINGS_DIALOG_KEY);
+                        } else {
+                            ui.open_dialog(SETTINGS_DIALOG_KEY);
+                        }
+                    }
+
+                    ui.row().w(4);
+
                     let (browser_bg, browser_hover_bg, browser_active_bg, browser_fg, browser_dot, browser_tip) =
                         if snap.chrome_connected {
                             (
@@ -477,7 +532,25 @@ impl DashboardApp {
             .p(12)
             .gap(6)
             .children(|ui| {
-                // 4 项核心导航
+                // 顶部高频主入口：屏幕拾取
+                if ui
+                    .button("屏幕拾取")
+                    .icon(IconName::Crop)
+                    .primary()
+                    .w_fill()
+                    .tooltip(format!(
+                        "打开多屏拾取器 ({}) · 聚焦程序智能裁剪 ({})",
+                        snap.hotkeys.new_float.format_display(),
+                        snap.hotkeys.smart_crop.format_display()
+                    ))
+                    .clicked()
+                {
+                    self.bridge.send_command(UiCommand::OpenPicker);
+                }
+
+                ui.separator();
+
+                // 3 项核心导航
                 let active_count = snap.floats.len();
                 if active_count > 0 {
                     ui.sidebar_item(&mut self.page, NavPage::Active, "活跃浮窗")
@@ -499,23 +572,6 @@ impl DashboardApp {
                 } else {
                     ui.sidebar_item(&mut self.page, NavPage::Workspaces, "工作区与收藏")
                         .icon(IconName::Folders);
-                }
-
-                ui.sidebar_item(&mut self.page, NavPage::Shortcuts, "快捷键与手势")
-                    .icon(IconName::Keyboard);
-
-                ui.spacer();
-                ui.separator();
-
-                // 底部高频主按钮
-                if ui
-                    .button("屏幕拾取")
-                    .icon(IconName::Crop)
-                    .primary()
-                    .w_fill()
-                    .clicked()
-                {
-                    self.bridge.send_command(UiCommand::OpenPicker);
                 }
             });
     }
@@ -629,155 +685,308 @@ impl DashboardApp {
         }
 
         ui.scroll().fill().children(|ui| {
-            ui.column().w_fill().gap(8).pr(6).children(|ui| {
+            ui.column().w_fill().gap(10).pr(6).children(|ui| {
                 for item in &snap.floats {
+                    let preview = snap.float_previews.get(&item.id);
                     ui.key(("active-float", item.id), |ui| {
-                        self.render_float_row(ui, item);
+                        self.render_float_row(ui, item, preview);
                     });
                 }
             });
         });
     }
 
-    fn render_float_row(&self, ui: &mut Ui<'_>, item: &ActiveFloatItem) {
+    fn render_terminal_live_box(
+        &self,
+        ui: &mut Ui<'_>,
+        lines: &[TerminalPreviewLine],
+        w: f32,
+        h: f32,
+    ) -> Response {
+        let t = ui.theme();
+        let term_bg = Color::hex(0x0B0E14);
+        let box_style = Style::column()
+            .w(w)
+            .h(h)
+            .px(6)
+            .py(5)
+            .gap(1)
+            .bg(term_bg)
+            .overflow_hidden();
+
+        let resp = ui
+            .container(box_style)
+            .children_with_response(|ui| {
+                if lines.is_empty() {
+                    ui.column().fill().center().gap(4).children(|ui| {
+                        ui.icon(IconName::Terminal)
+                            .size(16)
+                            .text_color(t.muted_foreground);
+                        ui.text("等待终端输出...").muted().text_size(10.5);
+                    });
+                } else {
+                    for line in lines.iter().take(7) {
+                        ui.row().w_fill().h(13).items_center().overflow_hidden().children(|ui| {
+                            if line.spans.is_empty() {
+                                ui.text(" ").mono().text_size(9.5);
+                            } else {
+                                for sp in &line.spans {
+                                    let hex = ((sp.rgb[0] as u32) << 16)
+                                        | ((sp.rgb[1] as u32) << 8)
+                                        | (sp.rgb[2] as u32);
+                                    ui.text(&sp.text)
+                                        .mono()
+                                        .text_size(9.5)
+                                        .text_color(Color::hex(hex));
+                                }
+                            }
+                        });
+                    }
+                }
+            })
+            .1;
+        resp
+    }
+
+    fn render_float_row(
+        &self,
+        ui: &mut Ui<'_>,
+        item: &ActiveFloatItem,
+        preview: Option<&FloatLivePreview>,
+    ) {
         let t = ui.theme();
         let id = item.id;
+        let preview_bg = Color::hex(0x0D1016);
         let kind_tone = match item.kind {
             ActiveFloatKind::Terminal => Tone::Success,
             ActiveFloatKind::ChromeTab => Tone::Accent,
             ActiveFloatKind::Window | ActiveFloatKind::Monitor => Tone::Neutral,
         };
 
-        ui.column()
+        const PREVIEW_W: f32 = 192.0;
+        const PREVIEW_H: f32 = 108.0;
+
+        ui.row()
             .w_fill()
             .p(10)
-            .gap(8)
+            .gap(12)
             .bg(t.surface)
             .bordered()
             .rounded_lg()
+            .items_stretch()
             .children(|ui| {
-                // 第一行：ID + 类型标签 + 标题 + 活跃状态徽章
-                ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    ui.badge(item.kind.label()).tone(kind_tone);
-                    ui.text(format_args!("#{id}  {}", item.title))
-                        .truncate()
-                        .w_fill();
-                    if item.follow_app {
-                        ui.badge("跟随程序");
-                    }
-                    if item.interact_enabled {
-                        ui.badge("交互中").success();
-                    }
-                    if item.paused {
-                        ui.badge("已暂停").warning();
-                    }
-                    if item.click_through {
-                        ui.badge("穿透").primary();
-                    }
-                    if item.is_cropped {
-                        ui.badge("已裁剪");
-                    }
-                });
+                // 左侧：16:9 实际渲染视图预览（按浮窗真实裁剪区实时刷新）
+                let border_color = if item.interact_enabled {
+                    t.success
+                } else if item.paused {
+                    t.warning
+                } else {
+                    t.border
+                };
+                let frame_style = Style::row()
+                    .w(PREVIEW_W + 4.0)
+                    .h(PREVIEW_H + 4.0)
+                    .p(1)
+                    .bg(preview_bg)
+                    .rounded(6)
+                    .border(1, border_color)
+                    .overflow_hidden();
 
-                // 第二行：紧凑平铺快捷开关
-                ui.row().w_fill().items_center().gap(6).children(|ui| {
-                    let interact_btn = ui
-                        .button(if item.interact_enabled { "退出交互" } else { "交互" })
-                        .icon(if item.kind == ActiveFloatKind::Terminal {
-                            IconName::Keyboard
-                        } else {
-                            IconName::Mouse
-                        })
-                        .small();
-                    let interact_resp = if item.interact_enabled {
-                        interact_btn.primary()
-                    } else {
-                        interact_btn.outline()
-                    };
-                    if interact_resp.clicked() {
-                        self.bridge.send_command(UiCommand::FloatToggleInteract(id));
+                let mut preview_clicked = false;
+                let mut preview_hovered = false;
+                ui.container(frame_style).children(|ui| match preview {
+                    Some(FloatLivePreview::Image(bmp)) => {
+                        let resp = ui
+                            .image(bmp)
+                            .size(PREVIEW_W, PREVIEW_H)
+                            .alt(&item.title)
+                            .tooltip(if item.interact_enabled {
+                                "点击退出交互模式"
+                            } else {
+                                "点击快速进入交互模式"
+                            })
+                            .response();
+                        preview_hovered = resp.hovered();
+                        preview_clicked = resp.clicked();
                     }
-
-                    if ui
-                        .button(if item.paused { "恢复" } else { "暂停" })
-                        .icon(if item.paused {
-                            IconName::Play
-                        } else {
-                            IconName::Pause
-                        })
-                        .outline()
-                        .small()
-                        .clicked()
-                    {
-                        self.bridge.send_command(UiCommand::FloatTogglePause(id));
+                    Some(FloatLivePreview::Terminal { lines }) => {
+                        let resp = self.render_terminal_live_box(ui, lines, PREVIEW_W, PREVIEW_H);
+                        ui.tooltip(
+                            &resp,
+                            if item.interact_enabled {
+                                "点击退出终端输入交互"
+                            } else {
+                                "点击快速进入终端输入交互"
+                            },
+                        );
+                        preview_hovered = resp.hovered();
+                        preview_clicked = resp.clicked();
                     }
-
-                    let through_btn = ui.button("穿透").small();
-                    let through_resp = if item.click_through {
-                        through_btn.primary()
-                    } else {
-                        through_btn.outline()
-                    };
-                    if through_resp.clicked() {
-                        self.bridge.send_command(UiCommand::FloatToggleThrough(id));
-                    }
-
-                    let shadow_btn = ui.button("阴影").small();
-                    let shadow_resp = if item.shadow_enabled {
-                        shadow_btn
-                    } else {
-                        shadow_btn.outline()
-                    };
-                    if shadow_resp.clicked() {
-                        self.bridge.send_command(UiCommand::FloatToggleShadow(id));
-                    }
-
-                    if item.kind != ActiveFloatKind::Terminal {
-                        let cursor_btn = ui.button("光标").small();
-                        let cursor_resp = if item.show_cursor {
-                            cursor_btn
-                        } else {
-                            cursor_btn.outline()
+                    None => {
+                        let icon = match item.kind {
+                            ActiveFloatKind::Terminal => IconName::Terminal,
+                            ActiveFloatKind::ChromeTab => IconName::Globe,
+                            ActiveFloatKind::Window | ActiveFloatKind::Monitor => IconName::Monitor,
                         };
-                        if cursor_resp.clicked() {
-                            self.bridge.send_command(UiCommand::FloatToggleCursor(id));
-                        }
-                    }
-
-                    if item.is_cropped
-                        && ui
-                            .button("重置裁剪")
-                            .icon(IconName::RotateCcw)
-                            .outline()
-                            .small()
-                            .clicked()
-                    {
-                        self.bridge.send_command(UiCommand::FloatResetCrop(id));
-                    }
-
-                    ui.spacer();
-
-                    if item.kind != ActiveFloatKind::ChromeTab
-                        && ui
-                            .button("收藏")
-                            .icon(IconName::Bookmark)
-                            .ghost()
-                            .small()
-                            .clicked()
-                    {
-                        self.bridge.send_command(UiCommand::FloatBookmark(id));
-                    }
-
-                    if ui
-                        .button("关闭")
-                        .icon(IconName::Close)
-                        .ghost()
-                        .small()
-                        .clicked()
-                    {
-                        self.bridge.send_command(UiCommand::FloatClose(id));
+                        ui.column().fill().center().gap(4).children(|ui| {
+                            ui.icon(icon).size(18).text_color(t.muted_foreground);
+                            ui.text("正在同步画面...").muted().text_size(11.0);
+                        });
                     }
                 });
+                if preview_hovered {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if preview_clicked {
+                    self.bridge.send_command(UiCommand::FloatToggleInteract(id));
+                }
+
+                // 右侧：标题、状态徽章与完整快捷控制栏
+                ui.column()
+                    .w_fill()
+                    .gap(6)
+                    .justify_between()
+                    .children(|ui| {
+                        ui.column().w_fill().gap(6).children(|ui| {
+                            // 顶行：类型 + 标题 + 收藏 / 关闭
+                            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                ui.badge(item.kind.label()).tone(kind_tone);
+                                ui.text(format_args!("#{id}  {}", item.title))
+                                    .font_bold()
+                                    .truncate()
+                                    .w_fill();
+
+                                if item.kind != ActiveFloatKind::ChromeTab
+                                    && ui
+                                        .button("收藏")
+                                        .icon(IconName::Bookmark)
+                                        .ghost()
+                                        .small()
+                                        .clicked()
+                                {
+                                    self.bridge.send_command(UiCommand::FloatBookmark(id));
+                                }
+
+                                if ui
+                                    .button("关闭")
+                                    .icon(IconName::Close)
+                                    .ghost()
+                                    .small()
+                                    .clicked()
+                                {
+                                    self.bridge.send_command(UiCommand::FloatClose(id));
+                                }
+                            });
+
+                            // 中行：状态徽章区
+                            let has_badges = item.follow_app
+                                || item.interact_enabled
+                                || item.paused
+                                || item.click_through
+                                || item.is_cropped;
+                            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                if has_badges {
+                                    if item.follow_app {
+                                        ui.badge("跟随程序");
+                                    }
+                                    if item.interact_enabled {
+                                        ui.badge("交互中").success();
+                                    }
+                                    if item.paused {
+                                        ui.badge("已暂停").warning();
+                                    }
+                                    if item.click_through {
+                                        ui.badge("穿透").primary();
+                                    }
+                                    if item.is_cropped {
+                                        ui.badge("已裁剪");
+                                    }
+                                } else {
+                                    ui.text("实时同步中 · 点击左侧预览可快速切换交互态")
+                                        .muted()
+                                        .text_sm()
+                                        .truncate();
+                                }
+                            });
+                        });
+
+                        // 底行：紧凑快捷开关
+                        ui.row().w_fill().items_center().gap(5).children(|ui| {
+                            let interact_btn = ui
+                                .button(if item.interact_enabled { "退出交互" } else { "交互" })
+                                .icon(if item.kind == ActiveFloatKind::Terminal {
+                                    IconName::Keyboard
+                                } else {
+                                    IconName::Mouse
+                                })
+                                .small();
+                            let interact_resp = if item.interact_enabled {
+                                interact_btn.primary()
+                            } else {
+                                interact_btn.outline()
+                            };
+                            if interact_resp.clicked() {
+                                self.bridge.send_command(UiCommand::FloatToggleInteract(id));
+                            }
+
+                            if ui
+                                .button(if item.paused { "恢复" } else { "暂停" })
+                                .icon(if item.paused {
+                                    IconName::Play
+                                } else {
+                                    IconName::Pause
+                                })
+                                .outline()
+                                .small()
+                                .clicked()
+                            {
+                                self.bridge.send_command(UiCommand::FloatTogglePause(id));
+                            }
+
+                            let through_btn = ui.button("穿透").small();
+                            let through_resp = if item.click_through {
+                                through_btn.primary()
+                            } else {
+                                through_btn.outline()
+                            };
+                            if through_resp.clicked() {
+                                self.bridge.send_command(UiCommand::FloatToggleThrough(id));
+                            }
+
+                            let shadow_btn = ui.button("阴影").small();
+                            let shadow_resp = if item.shadow_enabled {
+                                shadow_btn
+                            } else {
+                                shadow_btn.outline()
+                            };
+                            if shadow_resp.clicked() {
+                                self.bridge.send_command(UiCommand::FloatToggleShadow(id));
+                            }
+
+                            if item.kind != ActiveFloatKind::Terminal {
+                                let cursor_btn = ui.button("光标").small();
+                                let cursor_resp = if item.show_cursor {
+                                    cursor_btn
+                                } else {
+                                    cursor_btn.outline()
+                                };
+                                if cursor_resp.clicked() {
+                                    self.bridge.send_command(UiCommand::FloatToggleCursor(id));
+                                }
+                            }
+
+                            if item.is_cropped
+                                && ui
+                                    .button("重置裁剪")
+                                    .icon(IconName::RotateCcw)
+                                    .outline()
+                                    .small()
+                                    .clicked()
+                            {
+                                self.bridge.send_command(UiCommand::FloatResetCrop(id));
+                            }
+                        });
+                    });
             });
     }
 
@@ -1677,12 +1886,101 @@ impl DashboardApp {
         });
     }
 
-    fn render_shortcuts_page(&mut self, ui: &mut Ui<'_>, snap: &DashboardSnapshot) {
-        // 录制态实时捕获任意合法组合键（Esc 取消并恢复原全局热键）
+    fn render_settings_dialog(&mut self, ui: &mut Ui<'_>, snap: &DashboardSnapshot) {
+        // 若正在录制快捷键时按下 Esc，仅取消录制而不关闭设置弹窗
+        let recording_cancelled_by_esc =
+            self.recording_hotkey.is_some() && ui.key_pressed(Key::Escape);
+        if recording_cancelled_by_esc {
+            self.stop_recording_hotkey();
+        }
+
+        let mut close_clicked = false;
+        let dialog_open = ui
+            .dialog(SETTINGS_DIALOG_KEY)
+            .title("设置")
+            .children(|ui| {
+                ui.column().w_fill().gap(10).children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .gap(8)
+                        .children(|ui| {
+                            ui.tabs(
+                                &mut self.settings_tab,
+                                &[
+                                    (SettingsTab::Shortcuts, "快捷键与手势"),
+                                    (SettingsTab::Updates, "检测更新"),
+                                    (SettingsTab::About, "关于"),
+                                ],
+                            )
+                            .line();
+                            if ui
+                                .button("关闭")
+                                .icon(IconName::Close)
+                                .ghost()
+                                .small()
+                                .clicked()
+                            {
+                                close_clicked = true;
+                            }
+                        });
+
+                    ui.separator();
+
+                    ui.scroll().w_fill().h(332).children(|ui| {
+                        ui.column().w_fill().gap(10).pr(6).children(|ui| {
+                            match self.settings_tab {
+                                SettingsTab::Shortcuts => self.render_shortcuts_tab(ui, snap),
+                                SettingsTab::Updates => self.render_updates_tab(ui, snap),
+                                SettingsTab::About => self.render_about_tab(ui),
+                            }
+                        });
+                    });
+                });
+            })
+            .is_some();
+
+        if close_clicked {
+            self.stop_recording_hotkey();
+            ui.close_dialog(SETTINGS_DIALOG_KEY);
+            self.settings_was_open = false;
+            return;
+        }
+
+        if recording_cancelled_by_esc {
+            ui.open_dialog(SETTINGS_DIALOG_KEY);
+            self.settings_was_open = true;
+            return;
+        }
+
+        if dialog_open {
+            if self.settings_tab != self.prev_settings_tab {
+                if self.prev_settings_tab == SettingsTab::Shortcuts {
+                    self.stop_recording_hotkey();
+                }
+                self.prev_settings_tab = self.settings_tab;
+                if self.settings_tab == SettingsTab::Updates
+                    && matches!(snap.update_state, UpdateCheckState::Idle)
+                {
+                    self.bridge.send_command(UiCommand::CheckForUpdates);
+                }
+            } else if !self.settings_was_open
+                && self.settings_tab == SettingsTab::Updates
+                && matches!(snap.update_state, UpdateCheckState::Idle)
+            {
+                self.bridge.send_command(UiCommand::CheckForUpdates);
+            }
+        } else if self.settings_was_open {
+            self.stop_recording_hotkey();
+        }
+        self.settings_was_open = dialog_open;
+    }
+
+    fn render_shortcuts_tab(&mut self, ui: &mut Ui<'_>, snap: &DashboardSnapshot) {
+        // 录制态实时捕获任意合法组合键（Esc 已在弹窗入口统一拦截）
         if let Some(recording_action) = self.recording_hotkey {
-            if ui.key_pressed(Key::Escape) {
-                self.stop_recording_hotkey();
-            } else if let Some(binding) = poll_recorded_hotkey(ui) {
+            if let Some(binding) = poll_recorded_hotkey(ui) {
                 self.recording_hotkey = None;
                 self.bridge.send_command(UiCommand::UpdateHotkey {
                     action: recording_action,
@@ -1700,12 +1998,10 @@ impl DashboardApp {
             .justify_between()
             .gap(8)
             .children(|ui| {
-                ui.column().gap(2).children(|ui| {
-                    ui.heading("快捷键与手势");
-                    ui.text("点击「修改」并直接按下新组合键即可实时更换全局快捷键（支持 Ctrl / Alt / Shift 与 F1–F12）")
-                        .muted()
-                        .text_sm();
-                });
+                ui.text("点击「修改」后直接按下新组合键即可实时更换全局快捷键")
+                    .muted()
+                    .text_sm()
+                    .w_fill();
                 if ui
                     .button("恢复默认")
                     .icon(IconName::RotateCcw)
@@ -1725,19 +2021,20 @@ impl DashboardApp {
                 .px(10)
                 .py(7)
                 .gap(8)
-                .bg(t.surface)
+                .bg(t.background)
                 .bordered()
                 .rounded_md()
                 .items_center()
                 .justify_between()
                 .children(|ui| {
                     ui.text(format_args!(
-                        "正在为「{}」录制快捷键：请直接按下新的组合键（例如 Ctrl+Shift+N 或 F9），按 Esc 取消",
+                        "正在为「{}」录制：请直接按下新组合键（按 Esc 取消）",
                         action.title()
                     ))
                     .text_sm()
-                    .text_color(t.accent);
-                    if ui.button("取消录制").ghost().small().clicked() {
+                    .text_color(t.accent)
+                    .w_fill();
+                    if ui.button("取消").ghost().small().clicked() {
                         self.stop_recording_hotkey();
                     }
                 });
@@ -1746,7 +2043,7 @@ impl DashboardApp {
                 .w_fill()
                 .px(10)
                 .py(6)
-                .bg(t.surface)
+                .bg(t.background)
                 .bordered()
                 .rounded_md()
                 .items_center()
@@ -1755,110 +2052,346 @@ impl DashboardApp {
                 });
         }
 
-        ui.scroll().fill().children(|ui| {
-            ui.column().w_fill().gap(10).pr(6).children(|ui| {
-                // 全局快捷键卡片（支持直接更换）
-                ui.column()
-                    .w_fill()
-                    .p(12)
-                    .gap(10)
-                    .bg(t.surface)
-                    .bordered()
-                    .rounded_lg()
-                    .children(|ui| {
-                        ui.text("全局快捷键（可自定义）").font_bold();
+        // 全局快捷键卡片（支持直接更换）
+        ui.column()
+            .w_fill()
+            .p(10)
+            .gap(8)
+            .bg(t.background)
+            .bordered()
+            .rounded_lg()
+            .children(|ui| {
+                ui.text("全局快捷键（可自定义）").font_bold().text_sm();
 
-                        for action in HotkeyAction::ALL {
-                            let binding = snap.hotkeys.get(action);
-                            let registered_ok = snap.hotkey_ok[action.index()];
-                            let is_recording = self.recording_hotkey == Some(action);
+                for action in HotkeyAction::ALL {
+                    let binding = snap.hotkeys.get(action);
+                    let registered_ok = snap.hotkey_ok[action.index()];
+                    let is_recording = self.recording_hotkey == Some(action);
 
-                            ui.key(("hotkey", action.id()), |ui| {
-                                ui.row()
-                                    .w_fill()
-                                    .py(2)
-                                    .items_center()
-                                    .gap(10)
-                                    .children(|ui| {
-                                        ui.column().w_fill().gap(1).children(|ui| {
-                                            ui.row().items_center().gap(6).children(|ui| {
-                                                ui.text(action.title()).font_bold().text_sm();
-                                                if !registered_ok && !is_recording {
-                                                    ui.badge("被占用").warning();
-                                                }
-                                            });
-                                            ui.text(action.description())
-                                                .muted()
-                                                .text_sm()
-                                                .truncate();
-                                        });
-
-                                        if is_recording {
-                                            ui.badge("请按键...").primary();
-                                            if ui.button("取消").outline().small().clicked() {
-                                                self.stop_recording_hotkey();
-                                            }
-                                        } else {
-                                            ui.kbd(binding.format_display());
-                                            if ui.button("修改").outline().small().clicked() {
-                                                self.start_recording_hotkey(action);
-                                            }
+                    ui.key(("hotkey", action.id()), |ui| {
+                        ui.row()
+                            .w_fill()
+                            .py(2)
+                            .items_center()
+                            .gap(8)
+                            .children(|ui| {
+                                ui.column().w_fill().gap(1).children(|ui| {
+                                    ui.row().items_center().gap(6).children(|ui| {
+                                        ui.text(action.title()).font_bold().text_sm();
+                                        if !registered_ok && !is_recording {
+                                            ui.badge("被占用").warning();
                                         }
                                     });
-                            });
-                        }
+                                    ui.text(action.description())
+                                        .muted()
+                                        .text_sm()
+                                        .truncate();
+                                });
 
-                        ui.separator();
-
-                        // Chrome 扩展快捷键由浏览器独立管理
-                        ui.row().w_fill().py(2).items_center().gap(10).children(|ui| {
-                            ui.column().w_fill().gap(1).children(|ui| {
-                                ui.text("Chrome 网页局部框选").font_bold().text_sm();
-                                ui.text("由 Chrome 浏览器管理，可在 chrome://extensions/shortcuts 中自定义")
-                                    .muted()
-                                    .text_sm()
-                                    .truncate();
+                                if is_recording {
+                                    ui.badge("请按键...").primary();
+                                    if ui.button("取消").outline().small().clicked() {
+                                        self.stop_recording_hotkey();
+                                    }
+                                } else {
+                                    ui.kbd(binding.format_display());
+                                    if ui.button("修改").outline().small().clicked() {
+                                        self.start_recording_hotkey(action);
+                                    }
+                                }
                             });
-                            ui.kbd("Alt+Shift+P");
-                            if ui.button("复制设置地址").ghost().small().clicked() {
-                                self.bridge.send_command(UiCommand::CopyText(
-                                    "chrome://extensions/shortcuts".to_string(),
-                                ));
-                            }
+                    });
+                }
+
+                ui.separator();
+
+                // Chrome 扩展快捷键由浏览器独立管理
+                ui.row().w_fill().py(2).items_center().gap(8).children(|ui| {
+                    ui.column().w_fill().gap(1).children(|ui| {
+                        ui.text("Chrome 网页局部框选").font_bold().text_sm();
+                        ui.text("由浏览器管理，可在 chrome://extensions/shortcuts 修改")
+                            .muted()
+                            .text_sm()
+                            .truncate();
+                    });
+                    ui.kbd("Alt+Shift+P");
+                    if ui.button("复制地址").ghost().small().clicked() {
+                        self.bridge.send_command(UiCommand::CopyText(
+                            "chrome://extensions/shortcuts".to_string(),
+                        ));
+                    }
+                });
+            });
+
+        // 浮窗交互手势卡片
+        ui.column()
+            .w_fill()
+            .p(10)
+            .gap(7)
+            .bg(t.background)
+            .bordered()
+            .rounded_lg()
+            .children(|ui| {
+                ui.text("浮窗交互手势").font_bold().text_sm();
+                for (gesture, desc) in [
+                    ("双击浮窗正文", "进入/退出翠绿边框交互态（滚动、划选复制、点击交互、中文 IME 输入）"),
+                    ("左键 / 边角拖拽", "左键移窗；拖四角等比缩放（终端同步缩放字号），拖四边或按住 Shift 自由调框"),
+                    ("普通滚轮", "观察态等比缩放浮窗（终端同步缩放字号）；交互态翻看终端历史或转发滚动"),
+                    ("Alt / Shift + 滚轮", "终端 Alt+滚轮单独调字号、Shift+滚轮整体缩放；普通/网页浮窗交互态 Alt+滚轮缩放"),
+                    ("Ctrl + 滚轮", "所有浮窗统一平滑调节不透明度（20% ~ 100%）"),
+                    ("右键单击", "呼出浮窗完整菜单（终端交互态有选区时右键直接复制）"),
+                ] {
+                    ui.row().w_fill().items_center().gap(10).children(|ui| {
+                        ui.row().w(122).children(|ui| {
+                            ui.text(gesture).text_sm().font_bold();
+                        });
+                        ui.row().w_fill().children(|ui| {
+                            ui.text(desc).muted().text_sm();
                         });
                     });
+                }
+            });
+    }
 
-                // 浮窗交互手势卡片
-                ui.column()
+    fn render_updates_tab(&self, ui: &mut Ui<'_>, snap: &DashboardSnapshot) {
+        let t = ui.theme();
+        let checking = matches!(snap.update_state, UpdateCheckState::Checking);
+
+        ui.column()
+            .w_fill()
+            .p(12)
+            .gap(10)
+            .bg(t.background)
+            .bordered()
+            .rounded_lg()
+            .children(|ui| {
+                ui.row()
                     .w_fill()
-                    .p(12)
+                    .items_center()
+                    .justify_between()
                     .gap(8)
-                    .bg(t.surface)
-                    .bordered()
-                    .rounded_lg()
                     .children(|ui| {
-                        ui.text("浮窗交互手势").font_bold();
-                        for (gesture, desc) in [
-                            ("双击浮窗正文", "进入翠绿边框交互态（滚动、划选复制、点击交互元素、中文 IME 输入）；双击顶栏退出"),
-                            ("左键拖拽 / 边缘拖拽", "观察态移动或缩放浮窗；普通浮窗默认等比，按住 Shift 自由比例"),
-                            ("普通滚轮", "观察态缩放浮窗；交互态下滚动终端历史、转发网页滚动或源窗口滚动"),
-                            ("Alt + 滚轮", "终端浮窗调节字号；普通/网页浮窗在交互态下缩放浮窗"),
-                            ("Shift + 滚轮", "终端浮窗在交互态下缩放浮窗"),
-                            ("Ctrl + 滚轮", "所有浮窗统一调节不透明度（20% ~ 100%）"),
-                            ("右键单击", "呼出浮窗完整菜单（终端交互态有选区时右键直接复制选区）"),
-                        ] {
-                            ui.row().w_fill().items_center().gap(12).children(|ui| {
-                                ui.row().w(140).children(|ui| {
-                                    ui.text(gesture).text_sm().font_bold();
-                                });
-                                ui.row().w_fill().children(|ui| {
-                                    ui.text(desc).muted().text_sm();
-                                });
+                        ui.column().gap(2).children(|ui| {
+                            ui.row().items_center().gap(8).children(|ui| {
+                                ui.text("当前版本").font_bold();
+                                ui.badge(format_args!("v{APP_VERSION}"));
                             });
+                            ui.text("通过 GitHub Releases 检测官方最新版本（零后台常驻请求）")
+                                .muted()
+                                .text_sm();
+                        });
+                        if ui
+                            .button(if checking { "检查中..." } else { "检查更新" })
+                            .icon(IconName::Refresh)
+                            .primary()
+                            .small()
+                            .disabled(checking)
+                            .clicked()
+                        {
+                            self.bridge.send_command(UiCommand::CheckForUpdates);
                         }
                     });
+
+                ui.separator();
+
+                match &snap.update_state {
+                    UpdateCheckState::Idle => {
+                        ui.text("点击上方「检查更新」获取最新 Release 版本信息。")
+                            .muted()
+                            .text_sm();
+                    }
+                    UpdateCheckState::Checking => {
+                        ui.row().items_center().gap(8).children(|ui| {
+                            ui.icon(IconName::Refresh).size(15).text_color(t.accent);
+                            ui.text("正在连接 GitHub Releases 检查最新版本...").text_sm();
+                        });
+                    }
+                    UpdateCheckState::UpToDate { latest } => {
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .gap(8)
+                            .children(|ui| {
+                                ui.row().items_center().gap(6).children(|ui| {
+                                    ui.icon(IconName::Check).size(15).text_color(t.success);
+                                    ui.text(format_args!(
+                                        "当前已是最新版本（v{latest}）"
+                                    ))
+                                    .font_bold()
+                                    .text_sm();
+                                });
+                                if ui
+                                    .button("查看发布页")
+                                    .icon(IconName::ExternalLink)
+                                    .outline()
+                                    .small()
+                                    .clicked()
+                                {
+                                    self.bridge.send_command(UiCommand::OpenExternalUrl(
+                                        RELEASES_PAGE_URL.to_string(),
+                                    ));
+                                }
+                            });
+                    }
+                    UpdateCheckState::UpdateAvailable(info) => {
+                        ui.column().w_fill().gap(8).children(|ui| {
+                            ui.row()
+                                .w_fill()
+                                .items_center()
+                                .justify_between()
+                                .gap(8)
+                                .children(|ui| {
+                                    ui.row().items_center().gap(6).children(|ui| {
+                                        ui.badge(format_args!("发现新版 {}", info.tag)).primary();
+                                        if !info.published_date.is_empty() {
+                                            ui.text(format_args!("发布于 {}", info.published_date))
+                                                .muted()
+                                                .text_sm();
+                                        }
+                                    });
+                                    if ui
+                                        .button("前往下载")
+                                        .icon(IconName::Download)
+                                        .primary()
+                                        .small()
+                                        .clicked()
+                                    {
+                                        self.bridge.send_command(UiCommand::OpenExternalUrl(
+                                            info.html_url.clone(),
+                                        ));
+                                    }
+                                });
+
+                            if !info.notes_preview.is_empty() {
+                                ui.column()
+                                    .w_fill()
+                                    .p(9)
+                                    .gap(3)
+                                    .bg(t.surface)
+                                    .bordered()
+                                    .rounded_md()
+                                    .children(|ui| {
+                                        for line in info.notes_preview.lines() {
+                                            ui.text(line).text_sm().muted();
+                                        }
+                                    });
+                            }
+                        });
+                    }
+                    UpdateCheckState::Failed(err) => {
+                        ui.column().w_fill().gap(8).children(|ui| {
+                            ui.row().items_center().gap(6).children(|ui| {
+                                ui.icon(IconName::Alert).size(15).text_color(t.warning);
+                                ui.text(err).text_sm();
+                            });
+                            ui.row().gap(6).children(|ui| {
+                                if ui
+                                    .button("重试检查")
+                                    .icon(IconName::Refresh)
+                                    .outline()
+                                    .small()
+                                    .clicked()
+                                {
+                                    self.bridge.send_command(UiCommand::CheckForUpdates);
+                                }
+                                if ui
+                                    .button("手动打开 Releases")
+                                    .icon(IconName::ExternalLink)
+                                    .ghost()
+                                    .small()
+                                    .clicked()
+                                {
+                                    self.bridge.send_command(UiCommand::OpenExternalUrl(
+                                        RELEASES_PAGE_URL.to_string(),
+                                    ));
+                                }
+                            });
+                        });
+                    }
+                }
             });
-        });
+    }
+
+    fn render_about_tab(&self, ui: &mut Ui<'_>) {
+        let t = ui.theme();
+
+        ui.column()
+            .w_fill()
+            .p(14)
+            .gap(10)
+            .bg(t.background)
+            .bordered()
+            .rounded_lg()
+            .children(|ui| {
+                ui.row().w_fill().items_center().gap(12).children(|ui| {
+                    if let Some(icon) = &self.brand_icon {
+                        ui.image(icon).size(32, 32);
+                    }
+                    ui.column().w_fill().gap(2).children(|ui| {
+                        ui.row().items_center().gap(8).children(|ui| {
+                            ui.heading("PinCrop");
+                            ui.badge(format_args!("v{APP_VERSION}")).primary();
+                        });
+                        ui.text("极简 Windows 原生全局画中画（PiP）浮窗工作台")
+                            .muted()
+                            .text_sm();
+                    });
+                });
+
+                ui.text("专为观测 AI Coding Agent 终端输出、Web 流式对话局部区域与多任务并行盯盘而设计；支持同窗多次自由裁剪、后台终端矢量渲染与网页后台局部刷新。")
+                    .text_sm();
+
+                ui.separator();
+
+                for (label, value) in [
+                    ("核心技术栈", "Rust · CPUI（纯 CPU 工作台）· WGC · D3D11 · DirectComposition"),
+                    ("系统支持", "Windows 10 (1903+) / Windows 11 x64"),
+                    ("开源协议", "MIT License"),
+                ] {
+                    ui.row().w_fill().items_center().gap(10).children(|ui| {
+                        ui.row().w(84).children(|ui| {
+                            ui.text(label).muted().text_sm();
+                        });
+                        ui.text(value).text_sm().w_fill();
+                    });
+                }
+
+                ui.separator();
+
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    if ui
+                        .button("GitHub 仓库")
+                        .icon(IconName::ExternalLink)
+                        .primary()
+                        .small()
+                        .clicked()
+                    {
+                        self.bridge
+                            .send_command(UiCommand::OpenExternalUrl(REPO_URL.to_string()));
+                    }
+                    if ui
+                        .button("Releases 页面")
+                        .icon(IconName::Download)
+                        .outline()
+                        .small()
+                        .clicked()
+                    {
+                        self.bridge.send_command(UiCommand::OpenExternalUrl(
+                            RELEASES_PAGE_URL.to_string(),
+                        ));
+                    }
+                    if ui
+                        .button("配置目录")
+                        .icon(IconName::FolderOpen)
+                        .ghost()
+                        .small()
+                        .clicked()
+                    {
+                        self.bridge.send_command(UiCommand::OpenConfigDir);
+                    }
+                });
+            });
     }
 }
 
@@ -1878,11 +2411,15 @@ impl CpuiApp for DashboardApp {
             ui.focus_window();
             if self.page == NavPage::Capture {
                 self.bridge.send_command(UiCommand::RefreshTargets);
+            } else if self.page == NavPage::Active {
+                self.bridge.send_command(UiCommand::RefreshActivePreviews);
             }
         }
 
         let snap = self.bridge.read_snapshot();
         let t = ui.theme();
+        self.bridge
+            .set_active_page_visible(self.page == NavPage::Active);
 
         ui.column().fill().bg(t.background).children(|ui| {
             self.render_title_bar(ui, &snap);
@@ -1900,19 +2437,26 @@ impl CpuiApp for DashboardApp {
                     NavPage::Active => self.render_active_page(ui, &snap),
                     NavPage::Capture => self.render_capture_page(ui, &snap),
                     NavPage::Workspaces => self.render_workspaces_page(ui, &snap),
-                    NavPage::Shortcuts => self.render_shortcuts_page(ui, &snap),
                 });
             });
         });
 
-        // 切离快捷键页时自动退出录制态；切入「新建捕获」页时自动刷新终端与窗口列表
+        #[cfg(test)]
+        if self.test_open_settings {
+            ui.open_dialog(SETTINGS_DIALOG_KEY);
+            self.test_open_settings = false;
+        }
+
+        // 渲染设置模态弹窗（快捷键与手势 / 检测更新 / 关于）
+        self.render_settings_dialog(ui, &snap);
+
+        // 切入「新建捕获」页自动刷新目标列表；切回「活跃浮窗」页立刻刷新实景预览
         if self.page != self.prev_page {
-            if self.prev_page == NavPage::Shortcuts {
-                self.stop_recording_hotkey();
-            }
             self.prev_page = self.page;
             if self.page == NavPage::Capture {
                 self.bridge.send_command(UiCommand::RefreshTargets);
+            } else if self.page == NavPage::Active {
+                self.bridge.send_command(UiCommand::RefreshActivePreviews);
             }
         }
     }
@@ -2282,9 +2826,12 @@ fn apply_win11_dark_titlebar(hwnd: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dashboard::bridge::{
-        SavedBookmarkItem, SavedWorkspaceItem, TargetChromeTabItem, TargetTerminalItem,
-        TargetWindowItem, extract_url_domain,
+    use crate::{
+        dashboard::bridge::{
+            SavedBookmarkItem, SavedWorkspaceItem, TargetChromeTabItem, TargetTerminalItem,
+            TargetWindowItem, TerminalPreviewLine, TerminalPreviewSpan, extract_url_domain,
+        },
+        updater::ReleaseInfo,
     };
 
     #[test]
@@ -2299,6 +2846,13 @@ mod tests {
         bridge.update_snapshot(|s| {
             s.chrome_connected = true;
             s.chrome_port = 43827;
+            s.update_state = UpdateCheckState::UpdateAvailable(ReleaseInfo {
+                version: "0.3.0".to_string(),
+                tag: "v0.3.0".to_string(),
+                html_url: RELEASES_PAGE_URL.to_string(),
+                published_date: "2026-12-08".to_string(),
+                notes_preview: "新增活跃浮窗实景视图\n新增设置弹窗与检测更新".to_string(),
+            });
             for i in 0..12u32 {
                 s.chrome_tabs.push(TargetChromeTabItem {
                     tab_id: 100 + i,
@@ -2321,6 +2875,39 @@ mod tests {
                 is_cropped: true,
                 follow_app: false,
             });
+            s.floats.push(ActiveFloatItem {
+                id: 2,
+                kind: ActiveFloatKind::Window,
+                title: "[Chrome] Docs".to_string(),
+                interact_enabled: false,
+                paused: false,
+                click_through: false,
+                shadow_enabled: true,
+                show_cursor: false,
+                is_cropped: true,
+                follow_app: false,
+            });
+            s.float_previews.insert(
+                1,
+                FloatLivePreview::Terminal {
+                    lines: vec![
+                        TerminalPreviewLine {
+                            spans: vec![TerminalPreviewSpan {
+                                text: "cargo test --locked".to_string(),
+                                rgb: [56, 217, 137],
+                            }],
+                        },
+                        TerminalPreviewLine {
+                            spans: vec![TerminalPreviewSpan {
+                                text: "test result: ok. 47 passed".to_string(),
+                                rgb: [220, 227, 242],
+                            }],
+                        },
+                    ],
+                },
+            );
+            s.float_previews
+                .insert(2, FloatLivePreview::Image(sample_thumb.clone()));
             s.terminals.push(TargetTerminalItem {
                 shell_pid: 4321,
                 shell_name: "pwsh".to_string(),
@@ -2359,19 +2946,33 @@ mod tests {
         let mut ctx = cpui::Context::new(pincrop_dark_theme());
         let mut app = DashboardApp::new(bridge, false);
 
-        for page in [
-            NavPage::Active,
-            NavPage::Capture,
-            NavPage::Workspaces,
-            NavPage::Shortcuts,
-        ] {
+        for page in [NavPage::Active, NavPage::Capture, NavPage::Workspaces] {
             app.page = page;
             app.prev_page = page;
             let out = ctx.frame(&mut target, &mut app);
             assert!(out.drawn);
             // 多跑一帧使 last_rect 生效，触发搜索框与滚动区不重叠断言
             let _ = ctx.frame(&mut target, &mut app);
-            if page == NavPage::Capture {
+            if page == NavPage::Active {
+                // 校验活跃浮窗左侧渲染出了终端与窗口的实时画面像素
+                let snap_img = target.snapshot();
+                let mut preview_px = 0usize;
+                for y in 110..380.min(snap_img.height as usize) {
+                    for x in 220..420.min(snap_img.width as usize) {
+                        let px = snap_img.pixels[y * snap_img.width as usize + x];
+                        let r = (px >> 16) & 0xFF;
+                        let g = (px >> 8) & 0xFF;
+                        let b = px & 0xFF;
+                        if r > 0x70 || g > 0x70 || b > 0x70 {
+                            preview_px += 1;
+                        }
+                    }
+                }
+                assert!(
+                    preview_px > 500,
+                    "expected live preview pixels on active floats page, got {preview_px}"
+                );
+            } else if page == NavPage::Capture {
                 // 校验窗口缩略图与终端预览卡片区域确实渲染出了预览位图与文字像素
                 let snap_img = target.snapshot();
                 let mut bright_px = 0usize;
@@ -2428,6 +3029,17 @@ mod tests {
                 }
             }
         }
+
+        // 验证设置弹窗在「快捷键与手势 / 检测更新 / 关于」3 个标签页下均可正常离屏渲染
+        app.test_open_settings = true;
+        for tab in [SettingsTab::Shortcuts, SettingsTab::Updates, SettingsTab::About] {
+            app.settings_tab = tab;
+            app.prev_settings_tab = tab;
+            let out = ctx.frame(&mut target, &mut app);
+            assert!(out.drawn, "settings dialog tab {tab:?} should render cleanly");
+            let _ = ctx.frame(&mut target, &mut app);
+        }
+
         assert!(create_pincrop_window_icon().is_some());
         assert!(is_browser_app_key("chrome"));
         assert!(is_browser_app_key("MSEdge.exe"));

@@ -33,21 +33,26 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Package portable Windows x64 zip
+      - name: Package portable Windows x64 zip and Chrome extension zip
         shell: pwsh
         run: |
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
           $bundleName = "WinFloat-$tag-windows-x64"
+          $extName = "WinFloat-chrome-extension-$tag"
           $stageDir = Join-Path $PWD "dist/$bundleName"
           $zipPath = Join-Path $PWD "dist/$bundleName.zip"
+          $extZipPath = Join-Path $PWD "dist/$extName.zip"
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
           Copy-Item "target/release/winfloat.exe" -Destination $stageDir
           Copy-Item "chrome-extension" -Destination (Join-Path $stageDir "chrome-extension") -Recurse
           Copy-Item "README.md", "LICENSE" -Destination $stageDir
           Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -Force
-          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
-          "$hash  $bundleName.zip" | Set-Content -Path (Join-Path $PWD "dist/SHA256SUMS.txt") -Encoding ascii
+          Compress-Archive -Path "chrome-extension\*" -DestinationPath $extZipPath -Force
+          $hashMain = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+          $hashExt = (Get-FileHash -Path $extZipPath -Algorithm SHA256).Hash.ToLower()
+          @("$hashMain  $bundleName.zip", "$hashExt  $extName.zip") | Set-Content -Path (Join-Path $PWD "dist/SHA256SUMS.txt") -Encoding ascii
           "BUNDLE_ZIP=$zipPath" >> $env:GITHUB_ENV
+          "EXT_ZIP=$extZipPath" >> $env:GITHUB_ENV
           "TAG_NAME=$tag" >> $env:GITHUB_ENV
 
       - name: Publish GitHub Release
@@ -58,4 +63,5 @@ jobs:
           generate_release_notes: true
           files: |
             ${{ env.BUNDLE_ZIP }}
+            ${{ env.EXT_ZIP }}
             dist/SHA256SUMS.txt

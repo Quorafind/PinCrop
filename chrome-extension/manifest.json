@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "WinFloat 网页浮窗助手",
+  "version": "1.0.0",
+  "description": "指定任意 Chrome 标签页（支持框选局部区域 / 锁定页面元素）实时投送到 WinFloat 置顶浮窗，后台切换标签仍持续刷新，双击浮窗支持滚动、复制与交互。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "tabs",
+    "tabCapture",
+    "offscreen",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "WinFloat - 投送网页到浮窗",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "commands": {
+    "pick-region": {
+      "suggested_key": {
+        "default": "Alt+Shift+P"
+      },
+      "description": "框选当前网页局部区域并投送到 WinFloat"
+    }
+  }
+}

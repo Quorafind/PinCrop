@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>WinFloat 网页浮窗</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 332px;
+      background: #1B1E26;
+      color: #F4F6FA;
+      font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      font-size: 12.5px;
+      padding: 14px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 13.5px;
+      color: #F4F6FA;
+    }
+    .brand img { width: 18px; height: 18px; display: block; }
+
+    .status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: #12151B;
+      border: 1px solid #313847;
+      color: #8F98AA;
+    }
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #6F7889;
+    }
+    .status.online {
+      color: #9EEAC2;
+      border-color: #2A4B3C;
+      background: #16231F;
+    }
+    .status.online .dot { background: #38D989; }
+
+    .card {
+      background: #12151B;
+      border: 1px solid #313847;
+      border-radius: 8px;
+      padding: 10px 11px;
+      margin-bottom: 12px;
+    }
+    .card-label {
+      font-size: 11px;
+      color: #8F98AA;
+      margin-bottom: 4px;
+    }
+    .cur-title {
+      font-weight: 500;
+      font-size: 12.5px;
+      color: #F4F6FA;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-bottom: 10px;
+    }
+    .actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      font-family: inherit;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button svg { width: 13px; height: 13px; flex-shrink: 0; }
+
+    .btn-primary {
+      background: #2B8AF7;
+      border: 1px solid #2B8AF7;
+      color: #FFFFFF;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: #479EFF;
+      border-color: #479EFF;
+    }
+    .btn-primary:active:not(:disabled) {
+      background: #1F77DE;
+      border-color: #1F77DE;
+    }
+
+    .btn-secondary {
+      background: #293040;
+      border: 1px solid #454F66;
+      color: #D9E0F0;
+    }
+    .btn-secondary:hover:not(:disabled) {
+      background: #353E52;
+      border-color: #55617C;
+    }
+    .btn-secondary:active:not(:disabled) {
+      background: #232A38;
+    }
+
+    .msg {
+      display: none;
+      margin-top: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      line-height: 1.4;
+      background: #2B1A1D;
+      border: 1px solid #5E2E35;
+      color: #F3A9B0;
+    }
+    .msg.show { display: block; }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: #8F98AA;
+      margin-bottom: 6px;
+    }
+    .live-count { color: #38D989; font-weight: 500; }
+
+    .tab-list {
+      max-height: 196px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding-right: 3px;
+    }
+    .tab-list::-webkit-scrollbar { width: 4px; }
+    .tab-list::-webkit-scrollbar-track { background: transparent; }
+    .tab-list::-webkit-scrollbar-thumb {
+      background: #3B4354;
+      border-radius: 2px;
+    }
+    .tab-list::-webkit-scrollbar-thumb:hover { background: #525D73; }
+
+    .tab-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: #12151B;
+      border: 1px solid #282E3B;
+    }
+    .tab-item.live {
+      border-color: #2A4B3C;
+      background: #16231F;
+    }
+    .tab-name {
+      flex: 1;
+      min-width: 0;
+      font-size: 12px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: #DDE3EE;
+    }
+    .tab-tag {
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: #1E3A2F;
+      color: #6EE4A8;
+      flex-shrink: 0;
+    }
+    .mini-btn {
+      padding: 3px 8px;
+      font-size: 11px;
+      border-radius: 5px;
+      background: #252B38;
+      border: 1px solid #3A4357;
+      color: #D5DCEB;
+      flex-shrink: 0;
+    }
+    .mini-btn:hover { background: #31394A; border-color: #4D5870; }
+    .mini-btn.danger {
+      background: #331F23;
+      border-color: #5C3138;
+      color: #F2A0A8;
+    }
+    .mini-btn.danger:hover { background: #46262C; }
+
+    .empty {
+      text-align: center;
+      color: #70798C;
+      font-size: 11.5px;
+      padding: 12px 0;
+    }
+
+    .footer {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid #282E3B;
+      font-size: 11px;
+      color: #7E8799;
+      display: flex;
+      justify-content: space-between;
+    }
+    .footer span:last-child { color: #9BA4B5; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="brand">
+      <img src="icons/icon48.png" alt="WinFloat" />
+      <span>WinFloat 网页浮窗</span>
+    </div>
+    <div id="statusBadge" class="status">
+      <span class="dot"></span>
+      <span id="statusText">检测中...</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-label">当前标签页</div>
+    <div id="curTitle" class="cur-title">读取中...</div>
+    <div class="actions">
+      <button id="btnRegion" class="btn-primary">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <path d="M4.5 2v9.5H14M2 4.5h9.5V14" />
+        </svg>
+        <span>框选局部</span>
+      </button>
+      <button id="btnFull" class="btn-secondary">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+          <rect x="2" y="3" width="12" height="10" rx="1.8" />
+          <rect x="8.2" y="7.8" width="4.2" height="3.6" rx="0.8" fill="currentColor" stroke="none" />
+        </svg>
+        <span>完整网页</span>
+      </button>
+    </div>
+    <div id="errorMsg" class="msg"></div>
+  </div>
+
+  <div class="section-head">
+    <span>标签页列表</span>
+    <span id="liveCount" class="live-count"></span>
+  </div>
+  <div id="tabList" class="tab-list"></div>
+
+  <div class="footer">
+    <span>浮窗双击交互 · Shift 锁元素</span>
+    <span>Alt+Shift+P</span>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-//! 基于 `cpui` 的 WinFloat 桌面管理面板（纯色暗色扁平风格，零渐变、零 GPU 占用）。
+//! 基于 `cpui` 的 PinCrop 桌面管理面板（纯色暗色扁平风格，零渐变、零 GPU 占用）。
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 
@@ -46,7 +46,7 @@ use crate::{
     },
 };
 
-const WINDOW_TITLE: &str = "WinFloat";
+const WINDOW_TITLE: &str = "PinCrop";
 const TITLE_BAR_HEIGHT: f32 = 36.0;
 const DEFAULT_VISIBLE_CHROME_TABS: usize = 10;
 
@@ -163,8 +163,8 @@ fn is_browser_app_key(app_key: &str) -> bool {
     )
 }
 
-/// WinFloat 纯色暗色主题（100% 沿用原生极简色板，禁用渐变）。
-pub fn winfloat_dark_theme() -> Theme {
+/// PinCrop 纯色暗色主题（100% 沿用原生极简色板，禁用渐变）。
+pub fn pincrop_dark_theme() -> Theme {
     Theme {
         background: Color::hex(0x1B1E26),
         foreground: Color::hex(0xF4F6FA),
@@ -240,7 +240,7 @@ impl DashboardApp {
             search_query: String::new(),
             workspace_name: String::new(),
             recording_hotkey: None,
-            brand_icon: create_winfloat_window_icon(),
+            brand_icon: create_pincrop_window_icon(),
             waker_registered: false,
             native_hwnd: None,
             open_picker_on_start,
@@ -303,7 +303,7 @@ impl DashboardApp {
                     if let Some(icon) = &self.brand_icon {
                         ui.image(icon).size(16, 16);
                     }
-                    ui.text("WinFloat").font_bold();
+                    ui.text("PinCrop").font_bold();
                     ui.text("画中画浮窗工作台").muted().text_sm();
                 });
 
@@ -1317,7 +1317,7 @@ impl DashboardApp {
                                     .items_center()
                                     .justify_between()
                                     .children(|ui| {
-                                        ui.text("暂未同步到标签页列表——若刚更新 WinFloat，请在 chrome://extensions 刷新扩展一次即可。")
+                                        ui.text("暂未同步到标签页列表——若刚更新 PinCrop，请在 chrome://extensions 刷新扩展一次即可。")
                                             .muted()
                                             .text_sm()
                                             .w_fill();
@@ -2011,7 +2011,7 @@ pub fn run_dashboard(
     bridge: DashboardBridge,
     open_picker_on_start: bool,
 ) -> std::result::Result<(), cpui::Error> {
-    let theme = winfloat_dark_theme();
+    let theme = pincrop_dark_theme();
     let mut options = Options::new(WINDOW_TITLE)
         .size(840, 560)
         .min_size(680, 440)
@@ -2023,7 +2023,7 @@ pub fn run_dashboard(
         .mono_font(FontSpec::Name("Cascadia Mono".into()))
         .mono_font(FontSpec::Name("Consolas".into()));
 
-    if let Some(icon) = create_winfloat_window_icon() {
+    if let Some(icon) = create_pincrop_window_icon() {
         options = options.icon(icon);
     }
 
@@ -2031,7 +2031,7 @@ pub fn run_dashboard(
 }
 
 /// 程序化生成 32×32 纯色几何画中画窗口图标（与托盘及 Chrome 扩展图标一致，零渐变）。
-fn create_winfloat_window_icon() -> Option<Bitmap> {
+fn create_pincrop_window_icon() -> Option<Bitmap> {
     const SIZE: u32 = 32;
     let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
     for y in 0..SIZE {
@@ -2324,7 +2324,7 @@ mod tests {
             s.terminals.push(TargetTerminalItem {
                 shell_pid: 4321,
                 shell_name: "pwsh".to_string(),
-                title: "WinFloat".to_string(),
+                title: "PinCrop".to_string(),
                 cols: 120,
                 rows: 30,
                 kind: TerminalKind::WindowsTerminal,
@@ -2356,7 +2356,7 @@ mod tests {
         });
 
         let mut target = cpui::Offscreen::new(840.0, 560.0, 1.0).expect("offscreen");
-        let mut ctx = cpui::Context::new(winfloat_dark_theme());
+        let mut ctx = cpui::Context::new(pincrop_dark_theme());
         let mut app = DashboardApp::new(bridge, false);
 
         for page in [
@@ -2428,7 +2428,7 @@ mod tests {
                 }
             }
         }
-        assert!(create_winfloat_window_icon().is_some());
+        assert!(create_pincrop_window_icon().is_some());
         assert!(is_browser_app_key("chrome"));
         assert!(is_browser_app_key("MSEdge.exe"));
         assert!(!is_browser_app_key("WindowsTerminal"));
@@ -2473,7 +2473,7 @@ mod tests {
         });
 
         let mut target = cpui::Offscreen::new(840.0, 560.0, 1.0).expect("offscreen");
-        let mut ctx = cpui::Context::new(winfloat_dark_theme());
+        let mut ctx = cpui::Context::new(pincrop_dark_theme());
         let mut app = DashboardApp::new(bridge, false);
         app.page = NavPage::Capture;
         app.prev_page = NavPage::Capture;
@@ -2512,7 +2512,7 @@ mod tests {
         });
 
         let mut target = cpui::Offscreen::new(840.0, 560.0, 1.0).expect("offscreen");
-        let mut ctx = cpui::Context::new(winfloat_dark_theme());
+        let mut ctx = cpui::Context::new(pincrop_dark_theme());
         let mut app = DashboardApp::new(bridge, false);
         app.page = NavPage::Capture;
         app.prev_page = NavPage::Capture;

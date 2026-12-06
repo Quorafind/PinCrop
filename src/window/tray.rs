@@ -126,7 +126,7 @@ impl TrayIcon {
             hIcon: icon,
             ..Default::default()
         };
-        write_wide_buf(&mut nid.szTip, "WinFloat - 左键管理面板 / 右键快捷菜单 (Ctrl+Alt+N)");
+        write_wide_buf(&mut nid.szTip, "PinCrop - 左键管理面板 / 右键快捷菜单 (Ctrl+Alt+N)");
 
         let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
         Ok(Self { hwnd, icon, added })
@@ -143,7 +143,7 @@ impl TrayIcon {
             uFlags: NIF_TIP,
             ..Default::default()
         };
-        let tip = format!("WinFloat - 左键管理面板 / 右键快捷菜单 ({new_float_hotkey})");
+        let tip = format!("PinCrop - 左键管理面板 / 右键快捷菜单 ({new_float_hotkey})");
         write_wide_buf(&mut nid.szTip, &tip);
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
@@ -191,7 +191,7 @@ impl TrayIcon {
                 menu,
                 MF_STRING,
                 TRAY_CMD_OPEN_DASHBOARD as usize,
-                w!("打开 WinFloat 管理面板"),
+                w!("打开 PinCrop 管理面板"),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
@@ -262,7 +262,7 @@ impl TrayIcon {
                     chrome_menu,
                     MF_STRING | MF_GRAYED,
                     0,
-                    w!("用法：在 Chrome 点击 WinFloat 扩展图标框选或投送任意标签页"),
+                    w!("用法：在 Chrome 点击 PinCrop 扩展图标框选或投送任意标签页"),
                 );
                 let _ = AppendMenuW(chrome_menu, MF_SEPARATOR, 0, PCWSTR::null());
                 let _ = AppendMenuW(
@@ -625,7 +625,7 @@ impl TrayIcon {
                 TRAY_CMD_CLOSE_ALL as usize,
                 w!("关闭全部浮窗"),
             );
-            let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_EXIT as usize, w!("退出 WinFloat"));
+            let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_EXIT as usize, w!("退出 PinCrop"));
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);

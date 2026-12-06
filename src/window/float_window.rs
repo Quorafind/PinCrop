@@ -84,7 +84,7 @@ use crate::{
     workspace::{SavedItem, SavedSource, strip_float_title_decorations},
 };
 
-const FLOAT_CLASS_NAME: PCWSTR = w!("WinFloat.PipWindow");
+const FLOAT_CLASS_NAME: PCWSTR = w!("PinCrop.PipWindow");
 static REGISTER_ONCE: Once = Once::new();
 
 /// 浮窗已销毁通知（发往 host_hwnd，WPARAM = float_id）。

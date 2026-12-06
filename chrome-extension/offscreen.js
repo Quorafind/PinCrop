@@ -1,10 +1,10 @@
-// WinFloat Offscreen Document：持久化托管 Chrome tabCapture 视频流与本地 WebSocket 推帧
+// PinCrop Offscreen Document：持久化托管 Chrome tabCapture 视频流与本地 WebSocket 推帧
 
 const WS_URL = "ws://127.0.0.1:43827";
 const FRAME_INTERVAL_MS = 66; // ~15fps，兼顾流畅度与低占用
 const MAX_OUTPUT_EDGE = 1280;
 const MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
-const MAGIC_BYTES = [0x57, 0x46, 0x46, 0x52]; // "WFFR"
+const MAGIC_BYTES = [0x50, 0x43, 0x46, 0x52]; // "PCFR"
 
 let ws = null;
 let wsConnected = false;
@@ -91,7 +91,7 @@ function ensureWebSocket() {
     ws = null;
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
-    // WinFloat 断开或退出时立即停止所有本地残留采集流并还原网页状态，避免下次启动 WinFloat 自动弹出旧采集
+    // PinCrop 断开或退出时立即停止所有本地残留采集流并还原网页状态，避免下次启动 PinCrop 自动弹出旧采集
     if (wasConnected || sessions.size > 0) {
       stopAllSessionsLocally();
     }
@@ -113,7 +113,7 @@ function ensureWebSocket() {
     } catch (_) {
       return;
     }
-    handleWinFloatCommand(msg);
+    handlePinCropCommand(msg);
   };
 }
 
@@ -132,12 +132,12 @@ function mapClipPointToPage(session, nx, ny) {
   };
 }
 
-function handleWinFloatCommand(msg) {
+function handlePinCropCommand(msg) {
   if (msg.type === "list_tabs") {
     chrome.runtime
       .sendMessage({
         target: "background",
-        type: "winfloat_command",
+        type: "pincrop_command",
         command: { type: "list_tabs" },
       })
       .catch?.(() => {});
@@ -176,7 +176,7 @@ function handleWinFloatCommand(msg) {
   chrome.runtime
     .sendMessage({
       target: "background",
-      type: "winfloat_command",
+      type: "pincrop_command",
       command: forwarded,
     })
     .catch?.(() => {});
@@ -289,7 +289,7 @@ function pumpFrame(session) {
 async function startSession({ tabId, streamId, title, url, clip }) {
   ensureWebSocket();
   if (!wsConnected) {
-    return { ok: false, error: "WinFloat 未运行或未连接，请先启动 WinFloat 后再发起投送。" };
+    return { ok: false, error: "PinCrop 未运行或未连接，请先启动 PinCrop 后再发起投送。" };
   }
   const normClip = normalizeClip(clip);
 
@@ -389,7 +389,7 @@ function stopAllSessionsLocally() {
   }
 }
 
-function stopSession(tabId, notifyWinFloat) {
+function stopSession(tabId, notifyPinCrop) {
   const session = sessions.get(tabId);
   if (!session) return;
   sessions.delete(tabId);
@@ -403,7 +403,7 @@ function stopSession(tabId, notifyWinFloat) {
     session.video.pause();
     session.video.srcObject = null;
   } catch (_) {}
-  if (notifyWinFloat) {
+  if (notifyPinCrop) {
     sendJson({ type: "stop_tab", tabId });
   }
   notifyBgStatus();
@@ -458,7 +458,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.type === "stop_capture") {
-    stopSession(msg.tabId, msg.notifyWinFloat !== false);
+    stopSession(msg.tabId, msg.notifyPinCrop !== false);
     sendResponse({ ok: true });
     return;
   }

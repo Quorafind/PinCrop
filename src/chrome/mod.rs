@@ -31,7 +31,7 @@ pub const CHROME_WS_PORT: u16 = 43827;
 pub const WM_APP_CHROME_EVENT: u32 = WM_APP + 241;
 
 /// 二进制 RGBA 帧魔数。
-const FRAME_MAGIC: &[u8; 4] = b"WFFR";
+const FRAME_MAGIC: &[u8; 4] = b"PCFR";
 const MAX_FRAME_DIM: u32 = 4096;
 const MAX_WS_PAYLOAD: usize = 64 * 1024 * 1024;
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -56,7 +56,7 @@ pub struct ChromeTabInfo {
     pub last_accessed: u64,
 }
 
-/// 扩展向 WinFloat 主线程投递的控制事件。
+/// 扩展向 PinCrop 主线程投递的控制事件。
 #[derive(Debug, Clone)]
 pub enum ChromeBridgeEvent {
     StartTab {
@@ -270,7 +270,7 @@ impl SharedBridge {
     }
 }
 
-/// WinFloat 与 Chrome 扩展通信的本地 WebSocket 桥接服务。
+/// PinCrop 与 Chrome 扩展通信的本地 WebSocket 桥接服务。
 pub struct ChromeBridge {
     shared: Arc<SharedBridge>,
     stop: Arc<AtomicBool>,
@@ -296,7 +296,7 @@ impl ChromeBridge {
         let listener = match TcpListener::bind(("127.0.0.1", port)) {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("[WinFloat ChromeBridge] 绑定 127.0.0.1:{port} 失败: {e}");
+                eprintln!("[PinCrop ChromeBridge] 绑定 127.0.0.1:{port} 失败: {e}");
                 return Self {
                     shared,
                     stop,
@@ -311,7 +311,7 @@ impl ChromeBridge {
         let t_shared = Arc::clone(&shared);
         let t_stop = Arc::clone(&stop);
         let handle = thread::Builder::new()
-            .name("winfloat-chrome-ws".to_string())
+            .name("pincrop-chrome-ws".to_string())
             .spawn(move || {
                 while !t_stop.load(Ordering::Acquire) {
                     match listener.accept() {
@@ -319,7 +319,7 @@ impl ChromeBridge {
                             let s_shared = Arc::clone(&t_shared);
                             let s_stop = Arc::clone(&t_stop);
                             let _ = thread::Builder::new()
-                                .name("winfloat-chrome-conn".to_string())
+                                .name("pincrop-chrome-conn".to_string())
                                 .spawn(move || handle_client(stream, s_shared, s_stop));
                         }
                         Err(e) if e.kind() == ErrorKind::WouldBlock => {
@@ -518,7 +518,7 @@ fn dispatch_ws_message(shared: &SharedBridge, opcode: u8, payload: Vec<u8>) {
     }
 }
 
-/// 解析紧凑二进制 RGBA 视频帧：`[b"WFFR"][tab_id u32 LE][w u32 LE][h u32 LE][rgba...]`。
+/// 解析紧凑二进制 RGBA 视频帧：`[b"PCFR"][tab_id u32 LE][w u32 LE][h u32 LE][rgba...]`。
 pub fn parse_binary_rgba_frame(mut payload: Vec<u8>) -> Option<(u32, u32, u32, Vec<u8>)> {
     if payload.len() < 16 || &payload[0..4] != FRAME_MAGIC {
         return None;
@@ -1311,13 +1311,13 @@ mod tests {
 
     #[test]
     fn json_event_parser_parses_tabs_list_with_unicode_and_booleans() {
-        let raw = r#"{"type":"tabs_list","tabs":[{"tabId":101,"title":"GitHub - \"WinFloat\" 中文","url":"https://github.com/org/repo?a=1&b=2","active":true,"capturing":false,"lastAccessed":1733450000123},{"tabId":202,"title":"Bilibili","url":"https://www.bilibili.com/video/BV1","active":false,"capturing":true,"lastAccessed":1733449999000}]}"#;
+        let raw = r#"{"type":"tabs_list","tabs":[{"tabId":101,"title":"GitHub - \"PinCrop\" 中文","url":"https://github.com/org/repo?a=1&b=2","active":true,"capturing":false,"lastAccessed":1733450000123},{"tabId":202,"title":"Bilibili","url":"https://www.bilibili.com/video/BV1","active":false,"capturing":true,"lastAccessed":1733449999000}]}"#;
         let ev = parse_client_event_json(raw).expect("parse tabs_list");
         match ev {
             ChromeBridgeEvent::TabsUpdated(tabs) => {
                 assert_eq!(tabs.len(), 2);
                 assert_eq!(tabs[0].tab_id, 101);
-                assert_eq!(tabs[0].title, "GitHub - \"WinFloat\" 中文");
+                assert_eq!(tabs[0].title, "GitHub - \"PinCrop\" 中文");
                 assert!(tabs[0].active);
                 assert!(!tabs[0].capturing);
                 assert_eq!(tabs[0].last_accessed, 1_733_450_000_123);
@@ -1383,7 +1383,7 @@ mod tests {
         // 2. 合法 Chrome 扩展 Origin 握手 + 双向事件与二进制 RGBA 帧验证
         let mut client = TcpStream::connect(("127.0.0.1", port)).expect("connect ext");
         client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let req = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nOrigin: chrome-extension://testwinfloatid\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        let req = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nOrigin: chrome-extension://testpincropid\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
         client.write_all(req.as_bytes()).unwrap();
         let mut hbuf = [0u8; 256];
         let hn = client.read(&mut hbuf).unwrap();

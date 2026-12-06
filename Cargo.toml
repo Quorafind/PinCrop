@@ -1,10 +1,10 @@
 [package]
-name = "winfloat"
+name = "pincrop"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/Quorafind/WinFloat"
-homepage = "https://github.com/Quorafind/WinFloat"
+repository = "https://github.com/Quorafind/PinCrop"
+homepage = "https://github.com/Quorafind/PinCrop"
 description = "Minimalist Windows native picture-in-picture floating workbench powered by Rust, CPUI, WGC, D3D11 and DirectComposition"
 keywords = ["windows", "pip", "picture-in-picture", "cpui", "wgc"]
 categories = ["gui", "os::windows-apis"]

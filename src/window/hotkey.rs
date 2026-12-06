@@ -12,7 +12,7 @@ pub const HOTKEY_NEW_FLOAT: i32 = 1;
 pub const HOTKEY_TOGGLE_ALL: i32 = 2;
 pub const HOTKEY_ESCAPE_THROUGH: i32 = 3;
 
-/// WinFloat 支持自定义的三项全局快捷键动作。
+/// PinCrop 支持自定义的三项全局快捷键动作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HotkeyAction {
     NewFloat,
@@ -186,7 +186,7 @@ impl HotkeyConfig {
         }
     }
 
-    /// 检查 `binding` 是否与除 `action` 外的另一条 WinFloat 全局热键冲突。
+    /// 检查 `binding` 是否与除 `action` 外的另一条 PinCrop 全局热键冲突。
     pub fn conflict_with(&self, action: HotkeyAction, binding: HotkeyBinding) -> Option<HotkeyAction> {
         HotkeyAction::ALL
             .into_iter()
@@ -337,7 +337,7 @@ impl HotkeyManager {
                 status[action.index()] = true;
             } else {
                 eprintln!(
-                    "[WinFloat] 全局热键注册失败 (id={id}, {})，可能已被其他程序占用",
+                    "[PinCrop] 全局热键注册失败 (id={id}, {})，可能已被其他程序占用",
                     binding.format_display()
                 );
             }

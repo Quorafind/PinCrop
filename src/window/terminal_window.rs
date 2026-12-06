@@ -99,7 +99,7 @@ use crate::{
     workspace::{SavedItem, SavedSource},
 };
 
-const TERM_CLASS_NAME: PCWSTR = w!("WinFloat.TerminalWindow");
+const TERM_CLASS_NAME: PCWSTR = w!("PinCrop.TerminalWindow");
 static REGISTER_ONCE: Once = Once::new();
 
 /// 终端浮窗已销毁通知（发往 host_hwnd，WPARAM = float_id）。

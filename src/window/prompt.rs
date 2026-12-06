@@ -57,7 +57,7 @@ use windows::{
 
 use crate::graphics::device::GraphicsDevice;
 
-const PROMPT_CLASS: PCWSTR = w!("WinFloat.ModernNamePrompt");
+const PROMPT_CLASS: PCWSTR = w!("PinCrop.ModernNamePrompt");
 static REGISTER_ONCE: Once = Once::new();
 
 const ID_EDIT: usize = 101;

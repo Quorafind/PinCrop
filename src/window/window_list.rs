@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn group_windows_merges_case_insensitive_and_preserves_z_order() {
         let list = vec![
-            fake_win(1, "Code", "WinFloat - VS Code"),
+            fake_win(1, "Code", "PinCrop - VS Code"),
             fake_win(2, "msedge", "Docs - Edge"),
             fake_win(3, "code", "Other - VS Code"),
         ];
@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].app_name, "Code");
         assert_eq!(groups[0].windows.len(), 2);
-        assert_eq!(groups[0].windows[0].title, "WinFloat - VS Code");
+        assert_eq!(groups[0].windows[0].title, "PinCrop - VS Code");
         assert_eq!(groups[0].windows[1].title, "Other - VS Code");
         assert_eq!(groups[1].app_name, "msedge");
         assert_eq!(groups[1].windows.len(), 1);

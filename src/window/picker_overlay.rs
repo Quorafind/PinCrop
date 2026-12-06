@@ -59,7 +59,7 @@ use crate::{
     window::window_list::{WindowInfo, enumerate_windows},
 };
 
-const PICKER_CLASS_NAME: PCWSTR = w!("WinFloat.PickerOverlay");
+const PICKER_CLASS_NAME: PCWSTR = w!("PinCrop.PickerOverlay");
 static REGISTER_ONCE: Once = Once::new();
 
 /// 拾取完成通知（发往 host_hwnd；LPARAM = Box::into_raw(Box<PickResult>) 或 0 表示取消）。
@@ -112,7 +112,7 @@ impl PickerOverlay {
             CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
                 PICKER_CLASS_NAME,
-                w!("WinFloat Picker"),
+                w!("PinCrop Picker"),
                 WS_POPUP,
                 vx,
                 vy,

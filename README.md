@@ -1,4 +1,4 @@
-<h1 align="center">WinFloat</h1>
+<h1 align="center">PinCrop</h1>
 
 <p align="center">
   <strong>基于 Rust 与 <a href="https://github.com/DEEIX-AI/cpui">CPUI</a> 构建的极简 Windows 全局画中画（PiP）浮窗工作台</strong><br />
@@ -12,22 +12,28 @@
   <img alt="License" src="https://img.shields.io/badge/license-MIT-3B82F6?style=flat-square" />
 </p>
 
-![WinFloat 观测 AI 输出画中画实战场景](docs/images/showcase-ai-pip.png)
+![PinCrop 观测 AI 输出画中画实战场景](docs/images/showcase-ai-pip.png)
 
 > 在写代码、看文档或开会的同时，将 **Claude Code / Codex CLI 终端输出**、**Web AI 流式对话局部区域**、**CI 流水线** 或任意桌面窗口钉在屏幕一角——**不切窗口、不打断心流**，需要干预时**双击浮窗原地滚动、划选复制或直接输入中文指令**。
 
 ---
 
-## 为什么做 WinFloat？
+## 为什么做 PinCrop？
 
 在高频使用 AI Coding Agent（Claude Code、Codex CLI、Cursor、Web Chat 等）并行开发时，你经常需要同时盯着两三个后台终端或网页的流式输出，等待它跑完测试、给出 Diff 或请求确认。反复 `Alt + Tab` 切窗既打断思路，又占满屏幕。
 
-WinFloat 受到了 macOS 端优秀画中画效率产品 **[iFloat](https://ifloat.app)** 以及开源项目 **[FloPiP](https://github.com/HelloWorldImJoe/FloPiP)** 等的启发，目标是在 Windows 10/11 上提供一个**极致轻巧、极简克制、真正原生**的全局画中画工作台：
+在设计 PinCrop 之前，我们调研并致敬了 Windows 与 macOS 生态中多位优秀的先驱：
 
-- **极致轻量化**：纯 **Rust** 编写，管理工作台采用纯 CPU 渲染框架 **[CPUI](https://github.com/DEEIX-AI/cpui)**（空闲 **0% GPU 占用**、极低内存），无 Electron、无 WebView2，发布单文件 `winfloat.exe` 仅 **~3.5 MB**。
-- **突破后台限制的终端观测**：不只是录屏——原生无侵入读取 Windows Terminal / 独立控制台缓冲区，**哪怕目标标签页在后台未选中、被完全遮挡甚至整个 Terminal 最小化**，依然毫秒级 16 色矢量清晰渲染，并支持 2000 行滚动历史、底部跟随局部裁剪、划选复制与不切窗直接输入中英文。
+- **[OnTopReplica](https://github.com/LorenzCK/OnTopReplica)**（Windows 早期经典）：最早普及 Windows 实时局部窗口置顶复制的开源工具；但基于传统缩略图机制，**不支持 Windows Terminal 后台标签/最小化时的流式矢量终端截取**，也缺少终端回滚历史与原地输入体验。
+- **[Microsoft PowerToys — Crop And Lock](https://learn.microsoft.com/en-us/windows/powertoys/crop-and-lock)**（微软官方工具）：内置在 PowerToys 中的快捷窗口裁剪置顶小工具；但受限于其裁剪与 Reparent 机制，**对单个源窗口往往只能单次截屏裁剪，无法针对同一个窗口同时多次框选多个不同局部区域并发盯盘**，也不支持后台终端流式输出与网页后台标签持续刷新。
+- **[iFloat](https://ifloat.app)** 与 **[FloPiP](https://github.com/HelloWorldImJoe/FloPiP)**（macOS 现代画中画代表）：在多浮窗工作台、局部框选与轻量化交互体验上给予了重要启发。
+
+**PinCrop** 融合上述先驱的优秀思路，以纯 **Rust + Win32/DirectX** 与 **[CPUI](https://github.com/DEEIX-AI/cpui)** 原生重塑 Windows 全局画中画体验：
+
+- **极致轻量化**：管理工作台采用纯 CPU 渲染框架 **[CPUI](https://github.com/DEEIX-AI/cpui)**（空闲 **0% GPU 占用**、极低内存），无 Electron、无 WebView2，发布单文件 `pincrop.exe` 仅 **~3.5 MB**。
+- **同窗多次自由裁剪 & 多路并发**：对任意桌面窗口可**不限次数同时创建多个独立浮窗、分别框选不同局部区域**，所有浮窗共享同一 GPU 设备零拷贝渲染，互不抢占。
+- **突破后台限制的终端流式观测**：原生无侵入读取 Windows Terminal / 独立控制台字符缓冲区，**哪怕目标标签页藏在后台未选中、被完全遮挡甚至整个 Terminal 最小化**，依然毫秒级 16 色矢量清晰渲染，支持 2000 行回滚历史、底部跟随局部裁剪、划选复制与不切窗直接输入中英文。
 - **网页标签页后台局部投送**：配套轻量 Chrome MV3 扩展，在工作台直接列出最近活跃标签页；框选任意网页区域或单个 DOM 元素后，**主浏览器切走标签页依然后台持续刷新**，双击浮窗可原地滚动与交互。
-- **GPU 显存零拷贝画中画**：普通桌面窗口与屏幕区域走 **Windows.Graphics.Capture (WGC) + Direct3D 11 + DirectComposition**，全链路显存零 CPU 拷贝、抗锯齿圆角、双层柔和阴影与悬浮胶囊 HUD。
 
 ---
 
@@ -36,17 +42,17 @@ WinFloat 受到了 macOS 端优秀画中画效率产品 **[iFloat](https://ifloa
 ### 1. CPUI 极简桌面工作台 · 新建捕获与实时预览
 启动即展示一体化暗色管理面板（关窗自动缩回系统托盘），异步采样全部运行中窗口 16:9 缩略图，并实时预览每个 Windows Terminal 会话的最近 3 行输出，点击缩略图即可创建浮窗：
 
-![WinFloat 新建捕获工作台](docs/images/dashboard-capture.png)
+![PinCrop 新建捕获工作台](docs/images/dashboard-capture.png)
 
 ### 2. Chrome 网页扩展 · 最近活跃标签页与后台局部刷新
 连接内置 Chrome 扩展后，工作台直接同步最近活跃标签页（按「投送中 → 当前页 → 最近访问」排序），一键跳转框选任意网页局部区域或锁定单个 DOM 元素并持续后台刷新：
 
-![WinFloat 网页标签与扩展面板](docs/images/dashboard-web-tabs.png)
+![PinCrop 网页标签与扩展面板](docs/images/dashboard-web-tabs.png)
 
 ### 3. 多浮窗集中管控与工作区恢复
 在「活跃浮窗」页一目了然掌控全部终端、网页与窗口浮窗，一键切换交互、暂停、点击穿透、阴影、光标显示与重置裁剪；支持收藏单窗预设或保存整套 **Workspace 工作区**，重启后自动重新匹配目标恢复布局：
 
-![WinFloat 活跃浮窗集中管控](docs/images/dashboard-active.png)
+![PinCrop 活跃浮窗集中管控](docs/images/dashboard-active.png)
 
 ---
 
@@ -55,9 +61,9 @@ WinFloat 受到了 macOS 端优秀画中画效率产品 **[iFloat](https://ifloa
 | 能力模块 | 核心亮点 |
 | --- | --- |
 | **CPUI 纯色管理工作台** | 基于 [CPUI](https://github.com/DEEIX-AI/cpui) 纯 CPU 渲染，一体化暗色 Win32 标题栏；4 页导航（活跃浮窗 / 新建捕获 / 工作区与收藏 / 快捷键与手势）；全局快捷键支持面板内直接按键录制 |
-| **AI / Terminal 专属跟踪** | 枚举全部 Windows Terminal 标签页/分屏与独立控制台；**后台/最小化持续矢量刷新**；支持行列网格吸附局部裁剪（底部自动跟随最新输出）、2000 行增量回滚历史、字符级划选复制、`Ctrl + 单击` 打开链接、原生中文 IME 跟随光标原地输入（自动适配普通控制台与 Claude Code / TUI VT Raw 模式） |
+| **AI / Terminal 专属跟踪** | 枚举全部 Windows Terminal 标签页/分屏与独立控制台；**后台/最小化持续流式矢量刷新**；支持行列网格吸附局部裁剪（底部自动跟随最新输出）、2000 行增量回滚历史、字符级划选复制、`Ctrl + 单击` 打开链接、原生中文 IME 跟随光标原地输入（自动适配普通控制台与 Claude Code / TUI VT Raw 模式） |
 | **Chrome 网页后台局部投送** | 配套 Manifest V3 扩展（`chrome-extension/`），本机回环 `127.0.0.1:43827` 通信；支持 `Alt + Shift + P` 自由框选局部区域或 `Shift + 单击` 锁定 DOM 元素自动追踪；**切走标签页后台持续刷新**；双击浮窗不切标签即可滚动、点击、划选复制与输入中文 |
-| **WGC 零拷贝多窗画中画** | 支持按程序创建（默认「跟随程序活跃窗口」热切换）、按具体窗口锁定或 `Ctrl + Alt + N` 多屏拾取器框选屏幕/窗口相对区域；DirectComposition 硬件预乘 Alpha 圆角、双层柔和阴影、八方向缩放悬停边角发亮 |
+| **WGC 零拷贝多窗画中画** | 支持**同一源窗口多次不同局部裁剪并发悬浮**、按程序创建（默认「跟随程序活跃窗口」热切换）或 `Ctrl + Alt + N` 多屏拾取器框选屏幕/窗口相对区域；DirectComposition 硬件预乘 Alpha 圆角、双层柔和阴影、八方向缩放悬停边角发亮 |
 | **反向键鼠双模交互** | 双击普通浮窗即可原地操作源窗口（经 DPI 与裁剪区精确逆映射）；提供 **后台静默（`PostMessageW`，不抢焦点、不闪烁）** 与 **前台兼容（`SendInput`，自动归位光标与防递归穿透）** 双模式自由切换 |
 | **工作区与防打扰设计** | 默认置顶且不抢夺焦点（`WS_EX_NOACTIVATE`）、支持跨虚拟桌面、点击穿透 + `Ctrl + Alt + T` 一键逃生恢复、自动设置 `WDA_EXCLUDEFROMCAPTURE` 防止整屏采集无限套娃 |
 
@@ -65,7 +71,7 @@ WinFloat 受到了 macOS 端优秀画中画效率产品 **[iFloat](https://ifloa
 
 ## 技术架构
 
-WinFloat 采用 **「主线程纯 CPU 工作台 + 专用 STA 核心采集渲染线程」** 双线程解耦架构，除 `cpui` 与官方 `windows` / `windows-numerics` bindings 外**零重型第三方依赖**（连 Chrome 扩展所需的 RFC 6455 WebSocket 服务端均由纯 Rust `std` 实现）。
+PinCrop 采用 **「主线程纯 CPU 工作台 + 专用 STA 核心采集渲染线程」** 双线程解耦架构，除 `cpui` 与官方 `windows` / `windows-numerics` bindings 外**零重型第三方依赖**（连 Chrome 扩展所需的 RFC 6455 WebSocket 服务端均由纯 Rust `std` 实现）。
 
 ```mermaid
 flowchart TB
@@ -78,16 +84,16 @@ flowchart TB
 
     subgraph CoreThread["核心 STA 线程 · Win32 消息循环与多源调度 (src/app.rs)"]
         Tray["托盘 & 全局快捷键 & 屏幕拾取器\n(tray.rs / hotkey.rs / picker_overlay.rs)"]
-        Store["Workspace & 收藏持久化\n(%APPDATA%\\WinFloat\\workspaces.json)"]
+        Store["Workspace & 收藏持久化\n(%APPDATA%\\PinCrop\\workspaces.json)"]
         Input["反向键鼠交互引擎 (src/input/mod.rs)\n后台静默 PostMessageW / 前台兼容 SendInput"]
 
-        subgraph Pipe1["管线 A · 桌面窗口 / 屏幕画中画"]
+        subgraph Pipe1["管线 A · 桌面窗口 / 屏幕画中画（支持同窗多裁剪）"]
             WGC["WGC Free-Threaded 帧池\n(src/capture/wgc.rs)\nID3D11Texture2D 显存零拷贝"]
             FW["FloatWindow\n(float_window.rs)"]
             WGC --> FW
         end
 
-        subgraph Pipe2["管线 B · Windows Terminal 矢量跟踪"]
+        subgraph Pipe2["管线 B · Windows Terminal 流式矢量跟踪"]
             Poller["后台轮询器 (src/terminal/mod.rs)\nAttachConsole + ReadConsoleOutputW\n增量回滚历史 (buffer.rs)"]
             TW["TerminalWindow\n(terminal_window.rs)\nDirect2D + DirectWrite 16色矢量渲染"]
             Poller --> TW
@@ -96,8 +102,8 @@ flowchart TB
         subgraph Pipe3["管线 C · Chrome 网页局部后台投送"]
             Ext["Chrome MV3 扩展 (chrome-extension/)\noffscreen tabCapture + DOM 选择器"]
             WS["纯 std RFC 6455 WebSocket\n(src/chrome/mod.rs · 127.0.0.1:43827)"]
-            CT["ChromeTabCapture (chrome_tab.rs)\nWFFR RGBA 帧上传 GPU 纹理"]
-            Ext <-->|"WFFR 二进制帧 / JSON 交互回传"| WS
+            CT["ChromeTabCapture (chrome_tab.rs)\nPCFR RGBA 帧上传 GPU 纹理"]
+            Ext <-->|"PCFR 二进制帧 / JSON 交互回传"| WS
             WS --> CT --> FW
         end
 
@@ -118,19 +124,19 @@ flowchart TB
 
 1. **为什么工作台用 CPUI，浮窗用 D3D11 + DirectComposition？**
    - 管理面板属于低频操作界面，使用 **[CPUI](https://github.com/DEEIX-AI/cpui)** 纯 CPU 渲染可以在驻留后台与打开工作台时保持 **零 GPU 显存占用与极速冷启动**，避免引入几十 MB 的 WebView/Electron 运行时；
-   - 而多路高频画中画浮窗需要 60fps+ 零拷贝实时视频合成、预乘 Alpha 圆角与柔和阴影，因此所有浮窗共享同一个多线程保护的 `GraphicsDevice`（D3D11 + DirectComposition + Direct2D/DirectWrite），每一路 WGC 捕获帧直接以 `ID3D11Texture2D` / `SRV` 留在显存中，经单次全屏三角形 HLSL Pixel Shader 完成 UV 局部裁剪、SDF 圆角抗锯齿、双层阴影衰减和缩放边角高亮后直接 `Present` 到 DirectComposition Visual。
+   - 而多路高频画中画浮窗需要 60fps+ 零拷贝实时视频合成、预乘 Alpha 圆角与柔和阴影，因此所有浮窗共享同一个多线程保护的 `GraphicsDevice`（D3D11 + DirectComposition + Direct2D/DirectWrite），每一路 WGC 捕获帧直接以 `ID3D11Texture2D` / `SRV` 留在显存中，经单次全屏三角形 HLSL Pixel Shader 完成 UV 局部裁剪、SDF 圆角抗锯齿、双层阴影衰减和缩放边角高亮后直接 `Present` 到 DirectComposition Visual——也正因为基于非破坏性的只读 WGC 帧池，**同一个源窗口可以任意次创建多个不同局部裁剪浮窗并排展示**。
 2. **终端如何突破“后台标签页不渲染”的限制？**
-   - Windows Terminal 切到后台标签或最小化后，DWM/WGC 无法采集非活跃标签画面。WinFloat 在 `src/terminal/` 中通过进程树发现 WT/ConPTY 会话，在全局串行锁保护下短暂 `AttachConsole` + `ReadConsoleOutputW` 读取原生字符与属性网格，通过帧间行重叠比对自动拼出最高 2000 行的增量回滚历史（`buffer.rs`），再交由 `TerminalWindow` 用 DirectWrite 矢量渲染——清晰度不受缩放影响，且交互态下通过 `WriteConsoleInputW` 直接注入文本/VT 序列，无需把原终端切到前台。
+   - Windows Terminal 切到后台标签或最小化后，DWM/WGC 无法采集非活跃标签画面。PinCrop 在 `src/terminal/` 中通过进程树发现 WT/ConPTY 会话，在全局串行锁保护下短暂 `AttachConsole` + `ReadConsoleOutputW` 读取原生字符与属性网格，通过帧间行重叠比对自动拼出最高 2000 行的增量回滚历史（`buffer.rs`），再交由 `TerminalWindow` 用 DirectWrite 矢量渲染——清晰度不受缩放影响，且交互态下通过 `WriteConsoleInputW` 直接注入文本/VT 序列，无需把原终端切到前台。
 3. **Chrome 扩展桥接的零依赖安全设计**
-   - `src/chrome/mod.rs` 使用纯 Rust `std::net::TcpListener` 手写完整的 RFC 6455 WebSocket 握手与分帧，仅绑定本机回环 `127.0.0.1:43827` 并严格校验 `Origin: chrome-extension://`，防止任意网页跨站连接；扩展侧在 `offscreen.js` 中使用 `tabCapture` 截取目标标签页局部或整页帧，以自定义魔数 `WFFR` 二进制帧高速推送至 WinFloat 上传 D3D11 纹理，并在交互态将滚轮/点击/划选/中文输入回传至原标签页 DOM。
+   - `src/chrome/mod.rs` 使用纯 Rust `std::net::TcpListener` 手写完整的 RFC 6455 WebSocket 握手与分帧，仅绑定本机回环 `127.0.0.1:43827` 并严格校验 `Origin: chrome-extension://`，防止任意网页跨站连接；扩展侧在 `offscreen.js` 中使用 `tabCapture` 截取目标标签页局部或整页帧，以自定义魔数 `PCFR` 二进制帧高速推送至 PinCrop 上传 D3D11 纹理，并在交互态将滚轮/点击/划选/中文输入回传至原标签页 DOM。
 4. **防重入与防递归细节**
-   - 所有浮窗均启用 `WDA_EXCLUDEFROMCAPTURE`，捕获整屏时自动剔除 WinFloat 自身浮窗，杜绝画中画“无限镜像套娃”；
-   - `SendInput` 注入的键鼠事件携带哨兵标记 `WINFLOAT_INJECT_TAG`，并短时穿透浮窗再还原光标，避免重叠场景下的输入自触发死循环。
+   - 所有浮窗均启用 `WDA_EXCLUDEFROMCAPTURE`，捕获整屏时自动剔除 PinCrop 自身浮窗，杜绝画中画“无限镜像套娃”；
+   - `SendInput` 注入的键鼠事件携带哨兵标记 `PINCROP_INJECT_TAG`，并短时穿透浮窗再还原光标，避免重叠场景下的输入自触发死循环。
 
 ### 源码目录结构
 
 ```text
-WinFloat/
+PinCrop/
 ├── src/
 │   ├── main.rs                  # 入口：Per-Monitor V2 DPI、单实例互斥锁、主/核心双线程启动
 │   ├── app.rs                   # STA 核心调度器：浮窗生命周期、托盘/面板命令路由、跟随程序热切换
@@ -171,11 +177,11 @@ WinFloat/
 
 ### 方式一：直接下载 Release 绿色包（推荐）
 
-1. 前往本仓库 **[Releases 页面](https://github.com/Quorafind/WinFloat/releases/latest)** 下载最新压缩包：`WinFloat-v0.1.0-windows-x64.zip`。
-2. 解压至任意文件夹，直接双击 **`winfloat.exe`** 即可运行（无需安装任何运行库，支持 Windows 10 1903+ / Windows 11 x64）。
+1. 前往本仓库 **[Releases 页面](https://github.com/Quorafind/PinCrop/releases/latest)** 下载最新压缩包：`PinCrop-v0.1.0-windows-x64.zip`。
+2. 解压至任意文件夹，直接双击 **`pincrop.exe`** 即可运行（无需安装任何运行库，支持 Windows 10 1903+ / Windows 11 x64）。
 3. **（可选）启用 Chrome 网页后台局部投送**：
-   - 点击 WinFloat 顶部标题栏右上角的 **🌐 浏览器图标**（或托盘菜单 →「打开 Chrome 扩展目录」），自动定位压缩包自带的 `chrome-extension/` 文件夹；
-   - 在 Chrome / Edge 地址栏打开 `chrome://extensions`，右上角开启 **「开发者模式」** → 点击 **「加载已解压的扩展程序」** → 选择该 `chrome-extension` 文件夹即可自动连上 WinFloat（标题栏地球图标亮起翠绿）。
+   - 点击 PinCrop 顶部标题栏右上角的 **🌐 浏览器图标**（或托盘菜单 →「打开 Chrome 扩展目录」），自动定位压缩包自带的 `chrome-extension/` 文件夹（也可在 Release 页面按需单独下载 `PinCrop-chrome-extension-v0.1.0.zip`）；
+   - 在 Chrome / Edge 地址栏打开 `chrome://extensions`，右上角开启 **「开发者模式」** → 点击 **「加载已解压的扩展程序」** → 选择该 `chrome-extension` 文件夹即可自动连上 PinCrop（标题栏地球图标亮起翠绿）。
 
 ### 方式二：从源码编译
 
@@ -206,7 +212,7 @@ cargo build --release
 | `Ctrl + Alt + N` | 打开多屏拾取器，单击捕获窗口或拖拽框选局部区域 |
 | `Ctrl + Alt + H` | 一键隐藏 / 恢复显示全部浮窗 |
 | `Ctrl + Alt + T` | 点击穿透逃生：一键解除全部穿透浮窗（再按一次恢复） |
-| `Alt + Shift + P`（Chrome 内） | 框选当前网页局部区域（按住 `Shift` 单击锁定单个 DOM 元素）并投送到 WinFloat |
+| `Alt + Shift + P`（Chrome 内） | 框选当前网页局部区域（按住 `Shift` 单击锁定单个 DOM 元素）并投送到 PinCrop |
 
 ### 浮窗手势
 
@@ -221,12 +227,14 @@ cargo build --release
 
 ## 已知边界说明
 
-- **高权限 / 远控类窗口输入**：部分采用底层 Raw Input / 全局键盘钩子或以管理员权限运行的远程桌面客户端（受 Windows UIPI 与前后台焦点策略限制）无法在纯后台接收常规 Win32 键盘消息；对于此类窗口，WinFloat 默认保持**纯后台静默画中画观察（不弹窗抢屏、不闪烁）**，或建议搭配本地 Windows Terminal `ssh` + WinFloat 终端跟踪模式获得 100% 无损后台交互体验。
+- **高权限 / 远控类窗口输入**：部分采用底层 Raw Input / 全局键盘钩子或以管理员权限运行的远程桌面客户端（受 Windows UIPI 与前后台焦点策略限制）无法在纯后台接收常规 Win32 键盘消息；对于此类窗口，PinCrop 默认保持**纯后台静默画中画观察（不弹窗抢屏、不闪烁）**，或建议搭配本地 Windows Terminal `ssh` + PinCrop 终端跟踪模式获得 100% 无损后台交互体验。
 
 ## 致谢与灵感来源
 
-- **[CPUI](https://github.com/DEEIX-AI/cpui)** — 提供了零 GPU、极简高性能的纯 CPU Rust 原生 UI 引擎，让 WinFloat 桌面工作台保持极致轻盈。
-- **[iFloat](https://ifloat.app)**（macOS）与 **[FloPiP](https://github.com/HelloWorldImJoe/FloPiP)** — 在画中画交互形态、局部裁剪工作流与多源浮窗工作台设计上给予了重要启发。
+- **[CPUI](https://github.com/DEEIX-AI/cpui)** — 提供了零 GPU、极简高性能的纯 CPU Rust 原生 UI 引擎，让 PinCrop 桌面工作台保持极致轻盈。
+- **[OnTopReplica](https://github.com/LorenzCK/OnTopReplica)** — Windows 端早期实时窗口局部置顶复制的经典先驱。
+- **[Microsoft PowerToys — Crop And Lock](https://learn.microsoft.com/en-us/windows/powertoys/crop-and-lock)** — 微软官方窗口裁剪与置顶工具，启发了我们对多裁剪并发场景的深入改进。
+- **[iFloat](https://ifloat.app)**（macOS）与 **[FloPiP](https://github.com/HelloWorldImJoe/FloPiP)**（macOS） — 在现代画中画交互形态、局部裁剪工作流与多源浮窗工作台设计上给予了重要启发。
 
 ## License
 

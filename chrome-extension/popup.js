@@ -1,4 +1,4 @@
-// WinFloat Chrome 扩展 Popup 逻辑
+// PinCrop Chrome 扩展 Popup 逻辑
 
 const statusBadge = document.getElementById("statusBadge");
 const statusText = document.getElementById("statusText");
@@ -22,7 +22,7 @@ function showError(text) {
 function renderState(state) {
   const connected = Boolean(state?.connected);
   statusBadge.classList.toggle("online", connected);
-  statusText.textContent = connected ? "已连接 WinFloat" : "未连接（请先启动 WinFloat）";
+  statusText.textContent = connected ? "已连接 PinCrop" : "未连接（请先启动 PinCrop）";
 
   const tabs = state?.tabs || [];
   const cur = tabs.find((t) => t.active);

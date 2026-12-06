@@ -69,7 +69,7 @@ use crate::{
     },
 };
 
-const HOST_CLASS_NAME: PCWSTR = w!("WinFloat.HostWindow");
+const HOST_CLASS_NAME: PCWSTR = w!("PinCrop.HostWindow");
 const TIMER_DASHBOARD_SYNC: usize = 901;
 const DASHBOARD_SYNC_MS: u32 = 900;
 
@@ -117,7 +117,7 @@ impl App {
                 CreateWindowExW(
                     WS_EX_TOOLWINDOW,
                     HOST_CLASS_NAME,
-                    w!("WinFloat Host"),
+                    w!("PinCrop Host"),
                     WS_OVERLAPPED,
                     0,
                     0,
@@ -211,7 +211,7 @@ impl App {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(smoke_wnd_proc),
             hInstance: hinstance.into(),
-            lpszClassName: w!("WinFloat.SmokeHost"),
+            lpszClassName: w!("PinCrop.SmokeHost"),
             ..Default::default()
         };
         let _ = unsafe { RegisterClassExW(&wc) };
@@ -219,8 +219,8 @@ impl App {
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW,
-                w!("WinFloat.SmokeHost"),
-                w!("WinFloat Smoke"),
+                w!("PinCrop.SmokeHost"),
+                w!("PinCrop Smoke"),
                 WS_OVERLAPPED,
                 0,
                 0,
@@ -281,10 +281,10 @@ impl App {
         }
 
         let sessions = discover_terminal_sessions();
-        eprintln!("[WinFloat Smoke] 发现活跃终端会话数: {}", sessions.len());
+        eprintln!("[PinCrop Smoke] 发现活跃终端会话数: {}", sessions.len());
         if let Some(first) = sessions.first() {
             eprintln!(
-                "[WinFloat Smoke] 验证首条终端会话: {:?} '{}' ({} · PID {} · {}x{})",
+                "[PinCrop Smoke] 验证首条终端会话: {:?} '{}' ({} · PID {} · {}x{})",
                 first.kind, first.title, first.shell_name, first.shell_pid, first.cols, first.rows
             );
             let term_rc =
@@ -344,7 +344,7 @@ impl App {
         }
         match PickerOverlay::open(Rc::clone(&self.gfx), self.host_hwnd) {
             Ok(p) => self.picker = Some(p),
-            Err(e) => eprintln!("[WinFloat] 打开拾取遮罩失败: {e:?}"),
+            Err(e) => eprintln!("[PinCrop] 打开拾取遮罩失败: {e:?}"),
         }
     }
 
@@ -380,7 +380,7 @@ impl App {
                 Some(win)
             }
             Err(e) => {
-                eprintln!("[WinFloat] 创建浮窗失败: {e:?}");
+                eprintln!("[PinCrop] 创建浮窗失败: {e:?}");
                 self.tray
                     .show_balloon("无法捕获目标", "目标窗口可能受系统保护或不支持画面采集。");
                 None
@@ -408,7 +408,7 @@ impl App {
                 Some(win)
             }
             Err(e) => {
-                eprintln!("[WinFloat] 创建终端跟踪浮窗失败: {e:?}");
+                eprintln!("[PinCrop] 创建终端跟踪浮窗失败: {e:?}");
                 self.tray
                     .show_balloon("无法跟踪终端会话", "目标终端可能已退出或无访问权限。");
                 None
@@ -782,7 +782,7 @@ impl App {
         } else {
             self.tray.show_balloon(
                 "未找到 chrome-extension 目录",
-                "请确认已将 chrome-extension 文件夹放在 WinFloat 同级目录下，并在 chrome://extensions 加载解压扩展。",
+                "请确认已将 chrome-extension 文件夹放在 PinCrop 同级目录下，并在 chrome://extensions 加载解压扩展。",
             );
         }
     }
@@ -825,7 +825,7 @@ impl App {
                         (width, height),
                     ) {
                         Ok(f) => self.floats.push(f),
-                        Err(e) => eprintln!("[WinFloat] 创建 Chrome 网页浮窗失败: {e:?}"),
+                        Err(e) => eprintln!("[PinCrop] 创建 Chrome 网页浮窗失败: {e:?}"),
                     }
                 }
                 ChromeBridgeEvent::UpdateTab { tab_id, title } => {
@@ -1147,7 +1147,7 @@ impl App {
         let gen_arc = Arc::clone(&self.preview_gen);
         let bridge = self.dashboard.clone();
         let _ = std::thread::Builder::new()
-            .name("winfloat-preview".to_string())
+            .name("pincrop-preview".to_string())
             .spawn(move || {
                 // 1. 快速采样所有后台终端最后 3 行真实输出（单个仅 ~1ms）
                 if !term_pids.is_empty() {

@@ -1,4 +1,4 @@
-//! 收藏项与 Workspace 工作区持久化存储（%APPDATA%\WinFloat\workspaces.json）及跨重启智能目标匹配。
+//! 收藏项与 Workspace 工作区持久化存储（%APPDATA%\PinCrop\workspaces.json）及跨重启智能目标匹配。
 
 use std::{
     collections::HashSet,
@@ -73,7 +73,7 @@ pub struct WorkspaceStore {
 impl WorkspaceStore {
     pub fn config_dir() -> PathBuf {
         if let Ok(appdata) = std::env::var("APPDATA") {
-            let p = PathBuf::from(appdata).join("WinFloat");
+            let p = PathBuf::from(appdata).join("PinCrop");
             return p;
         }
         std::env::current_exe()

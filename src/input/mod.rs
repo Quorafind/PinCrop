@@ -31,12 +31,12 @@ use windows::Win32::{
 
 use crate::math::screen_to_sendinput_abs;
 
-/// WinFloat 通过 `SendInput` 注入的键鼠事件哨兵标记，用于防止极端重叠场景下的自触发递归。
-pub const WINFLOAT_INJECT_TAG: usize = 0x5746_494E;
+/// PinCrop 通过 `SendInput` 注入的键鼠事件哨兵标记，用于防止极端重叠场景下的自触发递归。
+pub const PINCROP_INJECT_TAG: usize = 0x5043_494E;
 
-/// 检查当前正在处理的 Win32 消息是否由 WinFloat 自身的 `SendInput` 注入产生。
+/// 检查当前正在处理的 Win32 消息是否由 PinCrop 自身的 `SendInput` 注入产生。
 pub fn is_injected_message() -> bool {
-    unsafe { GetMessageExtraInfo().0 as usize == WINFLOAT_INJECT_TAG }
+    unsafe { GetMessageExtraInfo().0 as usize == PINCROP_INJECT_TAG }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -472,7 +472,7 @@ pub fn forward_key_event(
                         wScan: scan,
                         dwFlags: flags,
                         time: 0,
-                        dwExtraInfo: WINFLOAT_INJECT_TAG,
+                        dwExtraInfo: PINCROP_INJECT_TAG,
                     },
                 },
             };
@@ -528,7 +528,7 @@ pub fn forward_char_event(
                         wScan: utf16_unit,
                         dwFlags: KEYEVENTF_UNICODE,
                         time: 0,
-                        dwExtraInfo: WINFLOAT_INJECT_TAG,
+                        dwExtraInfo: PINCROP_INJECT_TAG,
                     },
                 },
             };
@@ -540,7 +540,7 @@ pub fn forward_char_event(
                         wScan: utf16_unit,
                         dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
                         time: 0,
-                        dwExtraInfo: WINFLOAT_INJECT_TAG,
+                        dwExtraInfo: PINCROP_INJECT_TAG,
                     },
                 },
             };
@@ -624,7 +624,7 @@ fn make_mouse_input(dx: i32, dy: i32, mouse_data: u32, flags: MOUSE_EVENT_FLAGS)
                 mouseData: mouse_data,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: WINFLOAT_INJECT_TAG,
+                dwExtraInfo: PINCROP_INJECT_TAG,
             },
         },
     }

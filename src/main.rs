@@ -46,7 +46,7 @@ impl Drop for SingleInstanceGuard {
 
 fn acquire_single_instance() -> Option<SingleInstanceGuard> {
     unsafe {
-        let handle = CreateMutexW(None, false, w!("Local\\WinFloat.SingleInstance")).ok()?;
+        let handle = CreateMutexW(None, false, w!("Local\\PinCrop.SingleInstance")).ok()?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = CloseHandle(handle);
             return None;
@@ -84,10 +84,10 @@ fn main() {
             RoUninitialize();
         }
         if let Err(e) = result {
-            report_fatal(&format!("WinFloat 启动失败: {e:?}"), true);
+            report_fatal(&format!("PinCrop 启动失败: {e:?}"), true);
             std::process::exit(1);
         }
-        println!("WinFloat smoke test OK");
+        println!("PinCrop smoke test OK");
         return;
     }
 
@@ -98,7 +98,7 @@ fn main() {
     let (ready_tx, ready_rx) = mpsc::sync_channel::<std::result::Result<(), String>>(1);
 
     let core_thread = match thread::Builder::new()
-        .name("winfloat-core".to_string())
+        .name("pincrop-core".to_string())
         .spawn(move || {
             if let Err(e) = unsafe { RoInitialize(RO_INIT_SINGLETHREADED) } {
                 let _ = ready_tx.send(Err(format!("WinRT 初始化失败: {e:?}")));
@@ -119,19 +119,19 @@ fn main() {
     match ready_rx.recv() {
         Ok(Ok(())) => {}
         Ok(Err(msg)) => {
-            report_fatal(&format!("WinFloat 启动失败: {msg}"), false);
+            report_fatal(&format!("PinCrop 启动失败: {msg}"), false);
             let _ = core_thread.join();
             std::process::exit(1);
         }
         Err(_) => {
-            report_fatal("WinFloat 核心线程异常中止", false);
+            report_fatal("PinCrop 核心线程异常中止", false);
             let _ = core_thread.join();
             std::process::exit(1);
         }
     }
 
     if let Err(e) = dashboard::run_dashboard(bridge.clone(), open_picker) {
-        report_fatal(&format!("WinFloat 管理面板运行失败: {e}"), false);
+        report_fatal(&format!("PinCrop 管理面板运行失败: {e}"), false);
     }
 
     // 面板真正退出时确保核心线程同步销毁浮窗并退出
@@ -140,11 +140,11 @@ fn main() {
 }
 
 fn report_fatal(msg: &str, silent_stderr_only: bool) {
-    eprintln!("[WinFloat] {msg}");
+    eprintln!("[PinCrop] {msg}");
     if !silent_stderr_only {
         let wide: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe {
-            let _ = MessageBoxW(None, PCWSTR(wide.as_ptr()), w!("WinFloat 错误"), MB_OK | MB_ICONERROR);
+            let _ = MessageBoxW(None, PCWSTR(wide.as_ptr()), w!("PinCrop 错误"), MB_OK | MB_ICONERROR);
         }
     }
 }

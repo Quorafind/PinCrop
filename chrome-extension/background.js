@@ -1,4 +1,4 @@
-// WinFloat MV3 Service Worker：协调 Popup、热键、Offscreen 视频捕获与目标标签页交互
+// PinCrop MV3 Service Worker：协调 Popup、热键、Offscreen 视频捕获与目标标签页交互
 
 const OFFSCREEN_URL = "offscreen.html";
 
@@ -21,7 +21,7 @@ async function bootstrapOffscreenAndSync(force = false) {
     if (resp) {
       lastWsConnected = Boolean(resp.connected);
       if (lastWsConnected) {
-        await syncTabsToWinFloatNow();
+        await syncTabsToPinCropNow();
       }
     }
   } catch (_) {}
@@ -60,7 +60,7 @@ async function buildTabsPayload() {
   return list.slice(0, 200);
 }
 
-async function syncTabsToWinFloatNow() {
+async function syncTabsToPinCropNow() {
   clearTimeout(syncTabsTimer);
   syncTabsTimer = null;
   if (!lastWsConnected) return;
@@ -70,14 +70,14 @@ async function syncTabsToWinFloatNow() {
   } catch (_) {}
 }
 
-function scheduleSyncTabsToWinFloat() {
+function scheduleSyncTabsToPinCrop() {
   if (!lastWsConnected) {
     bootstrapOffscreenAndSync(false).catch(() => {});
     return;
   }
   clearTimeout(syncTabsTimer);
   syncTabsTimer = setTimeout(() => {
-    syncTabsToWinFloatNow().catch(() => {});
+    syncTabsToPinCropNow().catch(() => {});
   }, 260);
 }
 
@@ -109,7 +109,7 @@ async function ensureOffscreen() {
     await chrome.offscreen.createDocument({
       url: OFFSCREEN_URL,
       reasons: ["USER_MEDIA"],
-      justification: "捕获指定 Chrome 标签页实时画面并通过本地 WebSocket 推流至 WinFloat",
+      justification: "捕获指定 Chrome 标签页实时画面并通过本地 WebSocket 推流至 PinCrop",
     });
   } catch (err) {
     if (!String(err).includes("Only a single offscreen document")) {
@@ -182,7 +182,7 @@ async function captureFullTab(tab) {
       showCursor: prev ? prev.showCursor : false,
     });
     await syncCursorMaskOnTab(tabId);
-    scheduleSyncTabsToWinFloat();
+    scheduleSyncTabsToPinCrop();
   }
   return res || { ok: false, error: "Offscreen 无响应" };
 }
@@ -217,10 +217,10 @@ async function startRegionPickOnTab(tab) {
   return { ok: true };
 }
 
-async function handleWinFloatCommand(cmd) {
+async function handlePinCropCommand(cmd) {
   if (cmd.type === "list_tabs") {
     lastWsConnected = true;
-    await syncTabsToWinFloatNow();
+    await syncTabsToPinCropNow();
     return;
   }
 
@@ -233,7 +233,7 @@ async function handleWinFloatCommand(cmd) {
       await chrome.windows.update(tab.windowId, { focused: true });
       await chrome.tabs.update(tabId, { active: true });
       tabAccessTimes.set(tabId, Date.now());
-      scheduleSyncTabsToWinFloat();
+      scheduleSyncTabsToPinCrop();
     } catch (_) {}
     return;
   }
@@ -255,7 +255,7 @@ async function handleWinFloatCommand(cmd) {
           });
         }
       }
-      scheduleSyncTabsToWinFloat();
+      scheduleSyncTabsToPinCrop();
     } catch (_) {}
     return;
   }
@@ -306,19 +306,19 @@ async function handleWinFloatCommand(cmd) {
 
 chrome.tabs.onActivated.addListener(({ tabId }) => {
   tabAccessTimes.set(tabId, Date.now());
-  scheduleSyncTabsToWinFloat();
+  scheduleSyncTabsToPinCrop();
 });
 
 chrome.tabs.onCreated.addListener((tab) => {
   if (tab?.id != null) {
     tabAccessTimes.set(tab.id, Date.now());
   }
-  scheduleSyncTabsToWinFloat();
+  scheduleSyncTabsToPinCrop();
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.title || changeInfo.url || changeInfo.status === "complete") {
-    scheduleSyncTabsToWinFloat();
+    scheduleSyncTabsToPinCrop();
   }
   if (!activeTabs.has(tabId)) return;
   const info = activeTabs.get(tabId);
@@ -341,9 +341,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   pendingPickerTabs.delete(tabId);
   tabAccessTimes.delete(tabId);
   if (activeTabs.delete(tabId)) {
-    sendToOffscreen({ type: "stop_capture", tabId, notifyWinFloat: true }).catch(() => {});
+    sendToOffscreen({ type: "stop_capture", tabId, notifyPinCrop: true }).catch(() => {});
   }
-  scheduleSyncTabsToWinFloat();
+  scheduleSyncTabsToPinCrop();
 });
 
 chrome.commands.onCommand.addListener(async (command) => {
@@ -365,7 +365,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!liveIds.has(id)) activeTabs.delete(id);
     }
     if (lastWsConnected) {
-      syncTabsToWinFloatNow().catch(() => {});
+      syncTabsToPinCropNow().catch(() => {});
     }
     return;
   }
@@ -374,12 +374,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const tabId = msg.tabId;
     activeTabs.delete(tabId);
     chrome.tabs.sendMessage(tabId, { target: "content", type: "stop_tracking" }).catch(() => {});
-    scheduleSyncTabsToWinFloat();
+    scheduleSyncTabsToPinCrop();
     return;
   }
 
-  if (msg.type === "winfloat_command") {
-    handleWinFloatCommand(msg.command).catch(() => {});
+  if (msg.type === "pincrop_command") {
+    handlePinCropCommand(msg.command).catch(() => {});
     return;
   }
 
@@ -424,7 +424,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             showCursor: prev ? prev.showCursor : false,
           });
           syncCursorMaskOnTab(tabId).catch(() => {});
-          scheduleSyncTabsToWinFloat();
+          scheduleSyncTabsToPinCrop();
         }
       })
       .catch(() => {});
@@ -503,8 +503,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const tabId = msg.tabId;
     activeTabs.delete(tabId);
     chrome.tabs.sendMessage(tabId, { target: "content", type: "stop_tracking" }).catch(() => {});
-    scheduleSyncTabsToWinFloat();
-    sendToOffscreen({ type: "stop_capture", tabId, notifyWinFloat: true })
+    scheduleSyncTabsToPinCrop();
+    sendToOffscreen({ type: "stop_capture", tabId, notifyPinCrop: true })
       .then(() => sendResponse({ ok: true }))
       .catch(() => sendResponse({ ok: false }));
     return true;

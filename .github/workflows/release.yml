@@ -37,13 +37,13 @@ jobs:
         shell: pwsh
         run: |
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
-          $bundleName = "WinFloat-$tag-windows-x64"
-          $extName = "WinFloat-chrome-extension-$tag"
+          $bundleName = "PinCrop-$tag-windows-x64"
+          $extName = "PinCrop-chrome-extension-$tag"
           $stageDir = Join-Path $PWD "dist/$bundleName"
           $zipPath = Join-Path $PWD "dist/$bundleName.zip"
           $extZipPath = Join-Path $PWD "dist/$extName.zip"
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
-          Copy-Item "target/release/winfloat.exe" -Destination $stageDir
+          Copy-Item "target/release/pincrop.exe" -Destination $stageDir
           Copy-Item "chrome-extension" -Destination (Join-Path $stageDir "chrome-extension") -Recurse
           Copy-Item "README.md", "LICENSE" -Destination $stageDir
           Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -Force
@@ -59,7 +59,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG_NAME }}
-          name: WinFloat ${{ env.TAG_NAME }}
+          name: PinCrop ${{ env.TAG_NAME }}
           generate_release_notes: true
           files: |
             ${{ env.BUNDLE_ZIP }}

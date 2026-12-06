@@ -213,7 +213,7 @@ fn compile_shader(entry: &str, target: &str) -> Result<ID3DBlob> {
                 let len = blob.GetBufferSize();
                 String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)).into_owned()
             };
-            eprintln!("[WinFloat] HLSL compile error ({entry}): {msg}");
+            eprintln!("[PinCrop] HLSL compile error ({entry}): {msg}");
         }
         return Err(e);
     }

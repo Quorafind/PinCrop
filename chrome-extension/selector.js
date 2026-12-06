@@ -1,12 +1,12 @@
-// WinFloat Content Script：
+// PinCrop Content Script：
 // 1. 网页内可视化局部框选（自由拖拽矩形 / 按住 Shift 单击锁定单个 DOM 元素并追踪位置）；
-// 2. 接收来自 WinFloat 浮窗双击交互态的后台静默滚轮、点击、划选复制与键盘输入指令。
+// 2. 接收来自 PinCrop 浮窗双击交互态的后台静默滚轮、点击、划选复制与键盘输入指令。
 
 (() => {
-  if (window.__WINFLOAT_CONTENT_V1__) {
+  if (window.__PINCROP_CONTENT_V1__) {
     return;
   }
-  window.__WINFLOAT_CONTENT_V1__ = true;
+  window.__PINCROP_CONTENT_V1__ = true;
 
   let overlayHost = null;
   let cleanupPicker = null;
@@ -15,7 +15,7 @@
   let lastTrackedKey = "";
 
   // 区域感应隐藏光标：仅在关闭「采集鼠标光标」且鼠标进入被裁剪区域时隐藏光标，移出裁剪区立刻恢复
-  const CURSOR_STYLE_ID = "__winfloat_hide_cursor_style__";
+  const CURSOR_STYLE_ID = "__pincrop_hide_cursor_style__";
   const CURSOR_HIDE_CLASS = "__wf_hide_cursor__";
   let cursorMaskEnabled = false;
   let cursorMaskClip = { u0: 0, v0: 0, u1: 1, v1: 1 };
@@ -175,7 +175,7 @@
     }
 
     const host = document.createElement("div");
-    host.id = "__winfloat_picker_host__";
+    host.id = "__pincrop_picker_host__";
     host.style.cssText =
       "position:fixed;inset:0;z-index:2147483647;pointer-events:auto;user-select:none;";
     const shadow = host.attachShadow({ mode: "open" });
@@ -740,7 +740,7 @@
     const host = document.documentElement || document.body;
     if (!host) return;
     const el = document.createElement("div");
-    el.setAttribute("data-winfloat-hint", "1");
+    el.setAttribute("data-pincrop-hint", "1");
     el.style.cssText = [
       "position:fixed",
       "top:14px",
@@ -758,7 +758,7 @@
       "white-space:nowrap",
     ].join(";");
     el.innerHTML =
-      'WinFloat 已定位此页 · 按 <strong style="color:#479EFF">Alt+Shift+P</strong> 框选局部，或点工具栏扩展图标投送整页';
+      'PinCrop 已定位此页 · 按 <strong style="color:#479EFF">Alt+Shift+P</strong> 框选局部，或点工具栏扩展图标投送整页';
     host.appendChild(el);
     captureHintEl = el;
     captureHintTimer = setTimeout(clearCaptureHint, 4200);

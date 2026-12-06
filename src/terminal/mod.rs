@@ -372,7 +372,7 @@ fn is_empty_prompt_line(trimmed: &str) -> bool {
     if matches!(s, ">" | "❯" | "›" | "$" | "#" | "%" | ">>" | ">>>" | "λ" | "»") {
         return true;
     }
-    // 匹配空闲 Shell 提示符（如 `PS F:\dev\WinFloat>`、`C:\Users\bon>`、`user@host:~$`），
+    // 匹配空闲 Shell 提示符（如 `PS F:\dev\PinCrop>`、`C:\Users\bon>`、`user@host:~$`），
     // 若提示符后跟了具体命令（不以提示符结尾）则保留！
     let ends_with_prompt = s.ends_with('>') || s.ends_with('❯') || s.ends_with('$');
     if ends_with_prompt && s.len() <= 96 {
@@ -933,7 +933,7 @@ impl TerminalPoller {
         let t_stop = Arc::clone(&stop);
 
         let handle = thread::Builder::new()
-            .name("winfloat-term-poller".to_string())
+            .name("pincrop-term-poller".to_string())
             .spawn(move || {
                 while !t_stop.load(Ordering::Acquire) {
                     // 拷贝轻量调度清单，避免持锁期间阻塞新订阅或取消订阅
@@ -1196,10 +1196,10 @@ mod preview_tests {
     #[test]
     fn skips_idle_powershell_prompt_but_keeps_command_lines() {
         let rows: Vec<String> = [
-            "PS F:\\dev\\WinFloat> cargo build --release",
-            "   Compiling winfloat v0.1.0",
+            "PS F:\\dev\\PinCrop> cargo build --release",
+            "   Compiling pincrop v0.1.0",
             "    Finished `release` profile in 38.2s",
-            "PS F:\\dev\\WinFloat> ",
+            "PS F:\\dev\\PinCrop> ",
         ]
         .into_iter()
         .map(String::from)
@@ -1209,8 +1209,8 @@ mod preview_tests {
         assert_eq!(
             lines,
             vec![
-                "PS F:\\dev\\WinFloat> cargo build --release",
-                "   Compiling winfloat v0.1.0",
+                "PS F:\\dev\\PinCrop> cargo build --release",
+                "   Compiling pincrop v0.1.0",
                 "    Finished `release` profile in 38.2s",
             ]
         );

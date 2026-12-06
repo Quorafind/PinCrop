@@ -1,4 +1,4 @@
-//! 桌面管理面板（cpui 主线程）与 WinFloat 核心 STA 线程之间的无阻塞双向状态桥接。
+//! 桌面管理面板（cpui 主线程）与 PinCrop 核心 STA 线程之间的无阻塞双向状态桥接。
 
 use std::{
     collections::{HashMap, VecDeque},

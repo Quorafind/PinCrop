@@ -1,4 +1,4 @@
-# WinFloat
+<h1 align="center">WinFloat</h1>
 
 <p align="center">
   <strong>基于 Rust 与 <a href="https://github.com/DEEIX-AI/cpui">CPUI</a> 构建的极简 Windows 全局画中画（PiP）浮窗工作台</strong><br />
@@ -22,7 +22,7 @@
 
 在高频使用 AI Coding Agent（Claude Code、Codex CLI、Cursor、Web Chat 等）并行开发时，你经常需要同时盯着两三个后台终端或网页的流式输出，等待它跑完测试、给出 Diff 或请求确认。反复 `Alt + Tab` 切窗既打断思路，又占满屏幕。
 
-WinFloat 受到了 macOS 端优秀效率工具 **iFloat** 以及开源项目 **[FloPiP](https://github.com/HelloWorldImJoe/FloPiP)** 等的启发，目标是在 Windows 10/11 上提供一个**极致轻巧、极简克制、真正原生**的全局画中画工作台：
+WinFloat 受到了 macOS 端优秀画中画效率产品 **[iFloat](https://ifloat.app)** 以及开源项目 **[FloPiP](https://github.com/HelloWorldImJoe/FloPiP)** 等的启发，目标是在 Windows 10/11 上提供一个**极致轻巧、极简克制、真正原生**的全局画中画工作台：
 
 - **极致轻量化**：纯 **Rust** 编写，管理工作台采用纯 CPU 渲染框架 **[CPUI](https://github.com/DEEIX-AI/cpui)**（空闲 **0% GPU 占用**、极低内存），无 Electron、无 WebView2，发布单文件 `winfloat.exe` 仅 **~3.5 MB**。
 - **突破后台限制的终端观测**：不只是录屏——原生无侵入读取 Windows Terminal / 独立控制台缓冲区，**哪怕目标标签页在后台未选中、被完全遮挡甚至整个 Terminal 最小化**，依然毫秒级 16 色矢量清晰渲染，并支持 2000 行滚动历史、底部跟随局部裁剪、划选复制与不切窗直接输入中英文。
@@ -226,7 +226,7 @@ cargo build --release
 ## 致谢与灵感来源
 
 - **[CPUI](https://github.com/DEEIX-AI/cpui)** — 提供了零 GPU、极简高性能的纯 CPU Rust 原生 UI 引擎，让 WinFloat 桌面工作台保持极致轻盈。
-- **iFloat** 与 **[FloPiP](https://github.com/HelloWorldImJoe/FloPiP)** — 在画中画交互形态、局部裁剪工作流与多源浮窗工作台设计上给予了重要启发。
+- **[iFloat](https://ifloat.app)**（macOS）与 **[FloPiP](https://github.com/HelloWorldImJoe/FloPiP)** — 在画中画交互形态、局部裁剪工作流与多源浮窗工作台设计上给予了重要启发。
 
 ## License
 

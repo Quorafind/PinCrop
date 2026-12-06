@@ -30,8 +30,8 @@ use windows::{
                 DWRITE_WORD_WRAPPING_NO_WRAP, IDWriteTextFormat,
             },
             Gdi::{
-                GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-                ScreenToClient,
+                GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+                MonitorFromWindow, ScreenToClient,
             },
         },
         System::LibraryLoader::GetModuleHandleW,
@@ -390,6 +390,18 @@ impl TerminalWindow {
         id: usize,
         session: &TerminalSessionInfo,
     ) -> Result<Rc<RefCell<Self>>> {
+        Self::create_with_anchor(gfx, poller, host_hwnd, id, session, None)
+    }
+
+    /// 创建终端矢量跟踪浮窗；若指定 `anchor_rect`（如原终端窗口矩形），则在其所在显示器工作区就近弹出。
+    pub fn create_with_anchor(
+        gfx: Rc<GraphicsDevice>,
+        poller: Rc<TerminalPoller>,
+        host_hwnd: HWND,
+        id: usize,
+        session: &TerminalSessionInfo,
+        anchor_rect: Option<RectI>,
+    ) -> Result<Rc<RefCell<Self>>> {
         register_term_class()?;
 
         let initial_snap = capture_terminal_snapshot(session.shell_pid, &session.title);
@@ -402,6 +414,9 @@ impl TerminalWindow {
         let ex_style =
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE;
 
+        let (seed_x, seed_y) = anchor_rect
+            .map(|r| (r.left + 40, r.top + 40))
+            .unwrap_or((160, 160));
         let wide_title: Vec<u16> = init_title.encode_utf16().chain(std::iter::once(0)).collect();
         let hwnd = unsafe {
             CreateWindowExW(
@@ -409,8 +424,8 @@ impl TerminalWindow {
                 TERM_CLASS_NAME,
                 PCWSTR(wide_title.as_ptr()),
                 WS_POPUP,
-                160,
-                160,
+                seed_x,
+                seed_y,
                 640,
                 380,
                 None,
@@ -428,12 +443,33 @@ impl TerminalWindow {
         let shadow_enabled = true;
         let pad = shadow_pad_for(shadow_enabled, dpi);
 
-        let work = work_area_for_window(hwnd);
-        let content_w = (580.0 * dpi).round().min((work.width() as f32) * 0.52) as i32;
-        let content_h = (340.0 * dpi).round().min((work.height() as f32) * 0.48) as i32;
+        let work = anchor_rect
+            .map(work_area_for_rect)
+            .unwrap_or_else(|| work_area_for_window(hwnd));
+        let content_w = if anchor_rect.is_some() {
+            (640.0 * dpi).round().min((work.width() as f32) * 0.58) as i32
+        } else {
+            (580.0 * dpi).round().min((work.width() as f32) * 0.52) as i32
+        };
+        let content_h = if anchor_rect.is_some() {
+            (380.0 * dpi).round().min((work.height() as f32) * 0.54) as i32
+        } else {
+            (340.0 * dpi).round().min((work.height() as f32) * 0.48) as i32
+        };
         let offset = ((id.saturating_sub(1) % 6) as i32) * 28;
-        let cx = (work.right - content_w - 28 - offset).max(work.left + pad);
-        let cy = (work.bottom - content_h - 28 - offset).max(work.top + pad);
+        let (cx, cy) = if let Some(anchor) = anchor_rect {
+            let min_x = work.left + pad;
+            let min_y = work.top + pad;
+            let max_x = (work.right - content_w - pad).max(min_x);
+            let max_y = (work.bottom - content_h - pad).max(min_y);
+            let target_x = (anchor.left + anchor.right - content_w) / 2;
+            let target_y = (anchor.top + anchor.bottom - content_h) / 2;
+            (target_x.clamp(min_x, max_x), target_y.clamp(min_y, max_y))
+        } else {
+            let cx = (work.right - content_w - 28 - offset).max(work.left + pad);
+            let cy = (work.bottom - content_h - 28 - offset).max(work.top + pad);
+            (cx, cy)
+        };
 
         let win_w = content_w + pad * 2;
         let win_h = content_h + pad * 2;
@@ -906,6 +942,33 @@ impl TerminalWindow {
         VirtualDesktopHelper::apply_pin_all_desktops(self.hwnd, pin, self.visible);
     }
 
+    fn sync_activation_style(&self, focus_now: bool) {
+        let allow_activate = self.input_enabled || self.cropping_mode;
+        unsafe {
+            let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let no_act = WS_EX_NOACTIVATE.0 as isize;
+            let new_ex = if allow_activate {
+                ex & !no_act
+            } else {
+                ex | no_act
+            };
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, new_ex);
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            if focus_now && allow_activate {
+                let _ = SetForegroundWindow(self.hwnd);
+                let _ = SetFocus(Some(self.hwnd));
+            }
+        }
+    }
+
     pub fn start_crop_mode(&mut self) {
         if self.click_through {
             self.set_click_through(false);
@@ -914,14 +977,20 @@ impl TerminalWindow {
         self.hovered_edge = [0.0; 4];
         self.crop_anchor = None;
         self.crop_drag_rect = None;
+        self.sync_activation_style(true);
         self.render_now();
+    }
+
+    fn finish_crop_mode(&mut self) {
+        self.cropping_mode = false;
+        self.crop_anchor = None;
+        self.crop_drag_rect = None;
+        self.sync_activation_style(false);
     }
 
     pub fn reset_crop(&mut self) {
         self.crop = None;
-        self.cropping_mode = false;
-        self.crop_anchor = None;
-        self.crop_drag_rect = None;
+        self.finish_crop_mode();
         self.scroll_offset = 0;
         self.selection = None;
         self.render_now();
@@ -2536,6 +2605,25 @@ fn edge_highlight_from_ht(ht: usize) -> [f32; 4] {
     }
 }
 
+fn work_area_for_rect(rect: RectI) -> RectI {
+    unsafe {
+        let pt = POINT {
+            x: (rect.left + rect.right) / 2,
+            y: (rect.top + rect.bottom) / 2,
+        };
+        let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut info).as_bool() {
+            let w = info.rcWork;
+            return RectI::new(w.left, w.top, w.right, w.bottom);
+        }
+    }
+    RectI::new(0, 0, 1920, 1040)
+}
+
 fn work_area_for_window(hwnd: HWND) -> RectI {
     unsafe {
         let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -3169,8 +3257,7 @@ unsafe extern "system" fn term_wnd_proc(
                             }
                         }
                     }
-                    t.crop_anchor = None;
-                    t.cropping_mode = false;
+                    t.finish_crop_mode();
                     t.render_now();
                 } else if t.scrollbar_dragging {
                     t.scrollbar_dragging = false;
@@ -3230,9 +3317,7 @@ unsafe extern "system" fn term_wnd_proc(
             let handled = {
                 let mut t = term_rc.borrow_mut();
                 if t.cropping_mode {
-                    t.cropping_mode = false;
-                    t.crop_anchor = None;
-                    t.crop_drag_rect = None;
+                    t.finish_crop_mode();
                     t.render_now();
                     true
                 } else if t.input_enabled && t.selection.is_some_and(|s| !s.is_empty()) {
@@ -3254,9 +3339,7 @@ unsafe extern "system" fn term_wnd_proc(
             // 处于框选裁剪模式时 Esc 优先取消裁剪
             if vk == 0x1B && term_rc.borrow().cropping_mode {
                 let mut t = term_rc.borrow_mut();
-                t.cropping_mode = false;
-                t.crop_anchor = None;
-                t.crop_drag_rect = None;
+                t.finish_crop_mode();
                 t.render_now();
                 return LRESULT(0);
             }

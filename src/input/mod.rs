@@ -6,12 +6,13 @@ use windows::Win32::{
     System::Threading::{AttachThreadInput, GetCurrentThreadId},
     UI::{
         Input::KeyboardAndMouse::{
-            INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-            KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
+            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
+            KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
             MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
             MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
             MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
-            MapVirtualKeyW, SendInput, VIRTUAL_KEY,
+            MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
+            VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
         },
         WindowsAndMessaging::{
             BringWindowToTop, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT,
@@ -549,6 +550,109 @@ pub fn forward_char_event(
             }
         }
     }
+}
+
+/// 检查 Ctrl / Alt / Shift 任一全局热键修饰键当前是否仍处于按下状态。
+pub fn are_hotkey_modifiers_pressed() -> bool {
+    unsafe {
+        GetAsyncKeyState(VK_CONTROL.0 as i32) < 0
+            || GetAsyncKeyState(VK_MENU.0 as i32) < 0
+            || GetAsyncKeyState(VK_SHIFT.0 as i32) < 0
+    }
+}
+
+fn make_kb_input(vk: u16, key_up: bool, extended: bool) -> INPUT {
+    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
+    let mut flags = KEYBD_EVENT_FLAGS(0);
+    if extended {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    if key_up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: PINCROP_INJECT_TAG,
+            },
+        },
+    }
+}
+
+/// 在目标窗口仍处于前台聚焦时，向其注入一条干净的组合快捷键（自动隔离任何残留的物理修饰键）。
+pub fn send_shortcut_to_foreground(
+    target_hwnd: HWND,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    vk: u16,
+) -> bool {
+    unsafe {
+        if !IsWindow(Some(target_hwnd)).as_bool() || GetForegroundWindow() != target_hwnd {
+            return false;
+        }
+    }
+
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(14);
+    let key_down = |v: VIRTUAL_KEY| unsafe { GetAsyncKeyState(v.0 as i32) < 0 };
+
+    // 若超时强发时仍残留不需要的物理修饰键，先注入抬起避免串键
+    if !ctrl {
+        if key_down(VK_LCONTROL) {
+            inputs.push(make_kb_input(VK_LCONTROL.0, true, false));
+        }
+        if key_down(VK_RCONTROL) {
+            inputs.push(make_kb_input(VK_RCONTROL.0, true, true));
+        }
+    }
+    if !alt {
+        if key_down(VK_LMENU) {
+            inputs.push(make_kb_input(VK_LMENU.0, true, false));
+        }
+        if key_down(VK_RMENU) {
+            inputs.push(make_kb_input(VK_RMENU.0, true, true));
+        }
+    }
+    if !shift {
+        if key_down(VK_LSHIFT) {
+            inputs.push(make_kb_input(VK_LSHIFT.0, true, false));
+        }
+        if key_down(VK_RSHIFT) {
+            inputs.push(make_kb_input(VK_RSHIFT.0, true, true));
+        }
+    }
+
+    if ctrl {
+        inputs.push(make_kb_input(VK_LCONTROL.0, false, false));
+    }
+    if alt {
+        inputs.push(make_kb_input(VK_LMENU.0, false, false));
+    }
+    if shift {
+        inputs.push(make_kb_input(VK_LSHIFT.0, false, false));
+    }
+
+    let ext = matches!(vk, 0x21..=0x28 | 0x2D | 0x2E);
+    inputs.push(make_kb_input(vk, false, ext));
+    inputs.push(make_kb_input(vk, true, ext));
+
+    if shift {
+        inputs.push(make_kb_input(VK_LSHIFT.0, true, false));
+    }
+    if alt {
+        inputs.push(make_kb_input(VK_LMENU.0, true, false));
+    }
+    if ctrl {
+        inputs.push(make_kb_input(VK_LCONTROL.0, true, false));
+    }
+
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    sent == inputs.len() as u32
 }
 
 /// 将目标源窗口稳定激活至前台键盘焦点（必要时短时桥接前台线程输入队列以越过前台锁）。

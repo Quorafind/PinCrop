@@ -19,11 +19,14 @@ use windows::{
         UI::{
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
-                GetMessageW, GetWindowLongPtrW, IsIconic, KillTimer, MSG, PostQuitMessage,
-                RegisterClassExW, SW_RESTORE, SW_SHOWNORMAL, SetTimer, SetWindowLongPtrW,
-                ShowWindow, TranslateMessage, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP,
-                WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+                AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+                DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetForegroundWindow,
+                GetMessageW, GetWindowLongPtrW, IsIconic, KillTimer, MF_GRAYED, MF_SEPARATOR,
+                MF_STRING, MSG, PostQuitMessage, RegisterClassExW, SW_RESTORE, SW_SHOWNORMAL,
+                SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, TPM_LEFTALIGN,
+                TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_DESTROY,
+                WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+                WS_OVERLAPPED,
             },
         },
     },
@@ -42,36 +45,49 @@ use crate::{
         WM_APP_DASHBOARD_CMD, extract_url_domain,
     },
     graphics::device::GraphicsDevice,
-    math::CropUv,
+    input::{are_hotkey_modifiers_pressed, send_shortcut_to_foreground},
+    math::{CropUv, RectI},
     terminal::{
-        TerminalPoller, TerminalSessionInfo, copy_text_to_clipboard, discover_terminal_sessions,
-        sample_terminal_tail_lines,
+        TerminalKind, TerminalPoller, TerminalSessionInfo, copy_text_to_clipboard,
+        discover_terminal_sessions, sample_terminal_tail_lines,
     },
     window::{
         float_window::{
             FloatCreateSpec, FloatWindow, WM_APP_BOOKMARK_REQUEST, WM_APP_FLOAT_DESTROYED,
         },
         hotkey::{
-            HOTKEY_ESCAPE_THROUGH, HOTKEY_NEW_FLOAT, HOTKEY_TOGGLE_ALL, HotkeyAction,
-            HotkeyBinding, HotkeyConfig, HotkeyManager,
+            HOTKEY_ESCAPE_THROUGH, HOTKEY_NEW_FLOAT, HOTKEY_SMART_CROP, HOTKEY_TOGGLE_ALL,
+            HotkeyAction, HotkeyBinding, HotkeyConfig, HotkeyManager,
         },
         picker_overlay::{PickResult, PickerOverlay, WM_APP_PICK_DONE},
         prompt::prompt_text,
         terminal_window::{TerminalWindow, WM_APP_TERM_DESTROYED},
         tray::{FloatMenuEntry, TrayIcon, TrayMenuAction, WM_APP_TRAY},
         virtual_desktop::VirtualDesktopHelper,
-        window_list::{AppGroup, WindowInfo, enumerate_app_groups, enumerate_windows},
+        window_list::{
+            AppGroup, FocusedWindowInfo, WindowInfo, enumerate_app_groups, enumerate_windows,
+            query_external_focused_window,
+        },
         window_thumb::{WindowPreviewState, sample_window_thumbnail},
     },
     workspace::{
         SavedItem, SavedSource, SavedWorkspace, WorkspaceStore, match_saved_terminal,
-        match_saved_window,
+        match_saved_window, normalize_title_for_match,
     },
 };
 
 const HOST_CLASS_NAME: PCWSTR = w!("PinCrop.HostWindow");
 const TIMER_DASHBOARD_SYNC: usize = 901;
 const DASHBOARD_SYNC_MS: u32 = 900;
+const TIMER_CHROME_SHORTCUT: usize = 902;
+const CHROME_SHORTCUT_POLL_MS: u32 = 20;
+const CHROME_SHORTCUT_MAX_ATTEMPTS: u8 = 20;
+
+struct PendingChromeShortcut {
+    target_hwnd: HWND,
+    binding: HotkeyBinding,
+    attempts: u8,
+}
 
 pub struct App {
     host_hwnd: HWND,
@@ -80,13 +96,15 @@ pub struct App {
     chrome_bridge: Rc<ChromeBridge>,
     dashboard: DashboardBridge,
     hotkeys: HotkeyManager,
-    hotkey_ok: [bool; 3],
+    hotkey_ok: [bool; HotkeyAction::COUNT],
     tray: TrayIcon,
     _vdesktop: VirtualDesktopHelper,
     store: WorkspaceStore,
     floats: Vec<Rc<RefCell<FloatWindow>>>,
     terminals: Vec<Rc<RefCell<TerminalWindow>>>,
     chrome_tabs: Vec<ChromeTabInfo>,
+    chrome_pick_shortcut: Option<String>,
+    pending_chrome_shortcut: Option<PendingChromeShortcut>,
     picker: Option<Rc<RefCell<PickerOverlay>>>,
     next_id: usize,
     all_hidden: bool,
@@ -136,7 +154,11 @@ impl App {
             let store = WorkspaceStore::load_default();
             let (hotkeys, hotkey_ok) = HotkeyManager::register(host_hwnd, &store.hotkeys);
             let tray = TrayIcon::new(host_hwnd)?;
-            tray.update_tip(&store.hotkeys.new_float.format_display());
+            tray.update_tip(&format!(
+                "{} / {}",
+                store.hotkeys.new_float.format_display(),
+                store.hotkeys.smart_crop.format_display()
+            ));
             let vdesktop = VirtualDesktopHelper::new();
 
             dashboard.set_host_hwnd(host_hwnd);
@@ -155,6 +177,8 @@ impl App {
                 floats: Vec::new(),
                 terminals: Vec::new(),
                 chrome_tabs: Vec::new(),
+                chrome_pick_shortcut: None,
+                pending_chrome_shortcut: None,
                 picker: None,
                 next_id: 1,
                 all_hidden: false,
@@ -191,6 +215,7 @@ impl App {
                 DispatchMessageW(&msg);
             }
             let _ = KillTimer(Some(host_hwnd), TIMER_DASHBOARD_SYNC);
+            let _ = KillTimer(Some(host_hwnd), TIMER_CHROME_SHORTCUT);
         }
 
         // 核心线程退出后同步通知主线程 cpui 面板退出
@@ -348,6 +373,179 @@ impl App {
         }
     }
 
+    fn open_focused_window_picker(&mut self, target: WindowInfo) {
+        if self.picker.is_some() {
+            return;
+        }
+        match PickerOverlay::open_for_window(Rc::clone(&self.gfx), self.host_hwnd, target) {
+            Ok(p) => self.picker = Some(p),
+            Err(e) => eprintln!("[PinCrop] 打开聚焦窗口裁剪遮罩失败: {e:?}"),
+        }
+    }
+
+    fn schedule_chrome_shortcut_trigger(&mut self, target_hwnd: HWND, binding: HotkeyBinding) {
+        self.pending_chrome_shortcut = Some(PendingChromeShortcut {
+            target_hwnd,
+            binding,
+            attempts: 0,
+        });
+        unsafe {
+            let _ = SetTimer(
+                Some(self.host_hwnd),
+                TIMER_CHROME_SHORTCUT,
+                CHROME_SHORTCUT_POLL_MS,
+                None,
+            );
+        }
+    }
+
+    fn poll_pending_chrome_shortcut(&mut self) {
+        let Some(mut pending) = self.pending_chrome_shortcut.take() else {
+            unsafe {
+                let _ = KillTimer(Some(self.host_hwnd), TIMER_CHROME_SHORTCUT);
+            }
+            return;
+        };
+
+        let fg = unsafe { GetForegroundWindow() };
+        if fg != pending.target_hwnd {
+            unsafe {
+                let _ = KillTimer(Some(self.host_hwnd), TIMER_CHROME_SHORTCUT);
+            }
+            return;
+        }
+
+        if !are_hotkey_modifiers_pressed() || pending.attempts >= CHROME_SHORTCUT_MAX_ATTEMPTS {
+            unsafe {
+                let _ = KillTimer(Some(self.host_hwnd), TIMER_CHROME_SHORTCUT);
+            }
+            let b = pending.binding;
+            let _ = send_shortcut_to_foreground(
+                pending.target_hwnd,
+                b.ctrl,
+                b.alt,
+                b.shift,
+                b.vk as u16,
+            );
+        } else {
+            pending.attempts += 1;
+            self.pending_chrome_shortcut = Some(pending);
+        }
+    }
+
+    /// 聚焦程序智能裁剪入口：根据当前前台窗口自动切换终端矢量裁剪 / 浏览器扩展框选 / 锁定单窗局部裁剪。
+    fn handle_smart_crop(app_rc: &Rc<RefCell<Self>>) {
+        let fg = unsafe { GetForegroundWindow() };
+
+        // 1. 先检查自身状态：已有拾取器则跳过；聚焦在 PinCrop 活跃浮窗本身则直接对其开启裁剪态
+        let (focused_ext, chrome_connected, chrome_tabs, local_capturing, chrome_pick_shortcut, host_hwnd) = {
+            let app = app_rc.borrow();
+            if app.picker.is_some() {
+                return;
+            }
+            if let Some(f) = app.floats.iter().find(|f| f.borrow().hwnd == fg).cloned() {
+                drop(app);
+                f.borrow_mut().start_crop_mode();
+                return;
+            }
+            if let Some(t) = app.terminals.iter().find(|t| t.borrow().hwnd == fg).cloned() {
+                drop(app);
+                t.borrow_mut().start_crop_mode();
+                return;
+            }
+            let focused_ext = query_external_focused_window(fg);
+            let local_capturing: HashSet<u32> = app
+                .floats
+                .iter()
+                .filter_map(|f| f.borrow().chrome_tab_id())
+                .collect();
+            (
+                focused_ext,
+                app.chrome_bridge.is_connected(),
+                app.chrome_tabs.clone(),
+                local_capturing,
+                app.chrome_pick_shortcut.clone(),
+                app.host_hwnd,
+            )
+        };
+
+        // 仅当前台窗口为终端类程序时才枚举控制台会话，避免普通程序热键产生多余 AttachConsole 开销
+        let sessions = if focused_ext
+            .as_ref()
+            .is_some_and(is_likely_terminal_window)
+        {
+            discover_terminal_sessions()
+        } else {
+            Vec::new()
+        };
+
+        let plan = resolve_smart_crop_plan(
+            focused_ext.as_ref(),
+            &sessions,
+            chrome_connected,
+            &chrome_tabs,
+            &local_capturing,
+            chrome_pick_shortcut.as_deref(),
+        );
+
+        match plan {
+            SmartCropPlan::Terminal {
+                session,
+                anchor_rect,
+            } => {
+                let mut app = app_rc.borrow_mut();
+                if let Some(term_rc) =
+                    app.create_for_terminal_with_anchor(session, Some(anchor_rect))
+                {
+                    term_rc.borrow_mut().start_crop_mode();
+                }
+                app.sync_dashboard_snapshot(None);
+            }
+            SmartCropPlan::TerminalDisambiguate {
+                candidates,
+                anchor_rect,
+                fallback_window,
+            } => {
+                // 模态选择菜单期间不持有 RefCell 借用，避免重入消息冲突
+                match show_terminal_disambiguate_menu(host_hwnd, &candidates) {
+                    TerminalPickChoice::Session(sess) => {
+                        let mut app = app_rc.borrow_mut();
+                        if let Some(term_rc) =
+                            app.create_for_terminal_with_anchor(sess, Some(anchor_rect))
+                        {
+                            term_rc.borrow_mut().start_crop_mode();
+                        }
+                        app.sync_dashboard_snapshot(None);
+                    }
+                    TerminalPickChoice::FallbackWindowCrop => {
+                        app_rc.borrow_mut().open_focused_window_picker(fallback_window);
+                    }
+                    TerminalPickChoice::Cancel => {}
+                }
+            }
+            SmartCropPlan::ChromeReselect { tab_id } => {
+                let app = app_rc.borrow();
+                let _ = app
+                    .chrome_bridge
+                    .send_command(ChromeTabCommand::ReselectTab { tab_id });
+            }
+            SmartCropPlan::ChromeTriggerShortcut {
+                target_hwnd,
+                binding,
+            } => {
+                app_rc
+                    .borrow_mut()
+                    .schedule_chrome_shortcut_trigger(target_hwnd, binding);
+            }
+            SmartCropPlan::FocusedWindow(win) => {
+                app_rc.borrow_mut().open_focused_window_picker(win);
+            }
+            SmartCropPlan::FallbackFullPicker => {
+                app_rc.borrow_mut().open_picker();
+            }
+        }
+    }
+
     fn create_float_from_spec(
         &mut self,
         title: String,
@@ -392,16 +590,25 @@ impl App {
         &mut self,
         session: TerminalSessionInfo,
     ) -> Option<Rc<RefCell<TerminalWindow>>> {
+        self.create_for_terminal_with_anchor(session, None)
+    }
+
+    fn create_for_terminal_with_anchor(
+        &mut self,
+        session: TerminalSessionInfo,
+        anchor_rect: Option<RectI>,
+    ) -> Option<Rc<RefCell<TerminalWindow>>> {
         self.ensure_visible_if_hidden();
         let id = self.next_id;
         self.next_id += 1;
 
-        match TerminalWindow::create(
+        match TerminalWindow::create_with_anchor(
             Rc::clone(&self.gfx),
             Rc::clone(&self.poller),
             self.host_hwnd,
             id,
             &session,
+            anchor_rect,
         ) {
             Ok(win) => {
                 self.terminals.push(Rc::clone(&win));
@@ -843,14 +1050,21 @@ impl App {
                         let _ = copy_text_to_clipboard(self.host_hwnd, &text);
                     }
                 }
-                ChromeBridgeEvent::TabsUpdated(tabs) => {
+                ChromeBridgeEvent::TabsUpdated {
+                    tabs,
+                    pick_shortcut,
+                } => {
                     self.chrome_tabs = tabs;
+                    if pick_shortcut.is_some() {
+                        self.chrome_pick_shortcut = pick_shortcut;
+                    }
                 }
                 ChromeBridgeEvent::ConnectionChanged(connected) => {
                     if connected {
                         let _ = self.chrome_bridge.request_tabs_list();
                     } else {
                         self.chrome_tabs.clear();
+                        self.chrome_pick_shortcut = None;
                     }
                 }
             }
@@ -1201,6 +1415,8 @@ impl App {
                 } => {
                     let sess = TerminalSessionInfo {
                         shell_pid,
+                        host_pid: 0,
+                        console_hwnd_raw: 0,
                         shell_name,
                         title,
                         cols,
@@ -1450,8 +1666,11 @@ impl App {
         self.store.hotkeys = candidate;
         self.hotkey_ok = status;
         let _ = self.store.save_default();
-        self.tray
-            .update_tip(&self.store.hotkeys.new_float.format_display());
+        self.tray.update_tip(&format!(
+            "{} / {}",
+            self.store.hotkeys.new_float.format_display(),
+            self.store.hotkeys.smart_crop.format_display()
+        ));
         self.push_hotkey_notice(format!(
             "已将「{}」更新为 {} 并立即生效",
             action.title(),
@@ -1464,15 +1683,18 @@ impl App {
         self.store.hotkeys = defaults;
         self.hotkey_ok = self.hotkeys.set_suspended(false, &self.store.hotkeys);
         let _ = self.store.save_default();
-        self.tray
-            .update_tip(&self.store.hotkeys.new_float.format_display());
+        self.tray.update_tip(&format!(
+            "{} / {}",
+            self.store.hotkeys.new_float.format_display(),
+            self.store.hotkeys.smart_crop.format_display()
+        ));
         let failed: Vec<&str> = HotkeyAction::ALL
             .into_iter()
             .filter(|a| !self.hotkey_ok[a.index()])
             .map(HotkeyAction::title)
             .collect();
         let notice = if failed.is_empty() {
-            "已恢复默认全局快捷键（Ctrl+Alt+N / Ctrl+Alt+H / Ctrl+Alt+T）".to_string()
+            "已恢复默认全局快捷键（Ctrl+Alt+N / Ctrl+Alt+C / Ctrl+Alt+H / Ctrl+Alt+T）".to_string()
         } else {
             format!("已恢复默认配置，但以下热键被其他程序占用：{}", failed.join("、"))
         };
@@ -1912,12 +2134,17 @@ unsafe extern "system" fn host_wnd_proc(
                 if let Ok(mut app) = app_rc.try_borrow_mut() {
                     app.sync_dashboard_if_visible_and_changed();
                 }
+            } else if wparam.0 == TIMER_CHROME_SHORTCUT {
+                if let Ok(mut app) = app_rc.try_borrow_mut() {
+                    app.poll_pending_chrome_shortcut();
+                }
             }
             LRESULT(0)
         }
         WM_HOTKEY => {
             match wparam.0 as i32 {
                 HOTKEY_NEW_FLOAT => app_rc.borrow_mut().open_picker(),
+                HOTKEY_SMART_CROP => App::handle_smart_crop(&app_rc),
                 HOTKEY_TOGGLE_ALL => {
                     let mut app = app_rc.borrow_mut();
                     app.toggle_all_visibility();
@@ -1982,5 +2209,639 @@ unsafe extern "system" fn host_wnd_proc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+// ============================================================================
+// 聚焦程序智能裁剪路由（纯逻辑，支持独立单元测试）与多同名终端快速选择菜单
+// ============================================================================
+
+const DEFAULT_CHROME_PICK_SHORTCUT: &str = "Alt+Shift+P";
+
+#[derive(Debug, Clone)]
+enum SmartCropPlan {
+    Terminal {
+        session: TerminalSessionInfo,
+        anchor_rect: RectI,
+    },
+    TerminalDisambiguate {
+        candidates: Vec<TerminalSessionInfo>,
+        anchor_rect: RectI,
+        fallback_window: WindowInfo,
+    },
+    ChromeReselect {
+        tab_id: u32,
+    },
+    ChromeTriggerShortcut {
+        target_hwnd: HWND,
+        binding: HotkeyBinding,
+    },
+    FocusedWindow(WindowInfo),
+    FallbackFullPicker,
+}
+
+enum TerminalPickChoice {
+    Session(TerminalSessionInfo),
+    FallbackWindowCrop,
+    Cancel,
+}
+
+fn is_likely_terminal_window(fg: &FocusedWindowInfo) -> bool {
+    matches!(
+        fg.class_name.as_str(),
+        "CASCADIA_HOSTING_WINDOW_CLASS" | "ConsoleWindowClass"
+    ) || matches!(
+        fg.window.app_key.as_str(),
+        "windowsterminal" | "conhost" | "openconsole" | "powershell" | "pwsh" | "cmd"
+    )
+}
+
+fn is_chromium_extension_browser(app_key: &str) -> bool {
+    let key = app_key.trim().to_ascii_lowercase();
+    let stem = key.strip_suffix(".exe").unwrap_or(&key);
+    matches!(
+        stem,
+        "chrome"
+            | "msedge"
+            | "brave"
+            | "chromium"
+            | "vivaldi"
+            | "opera"
+            | "arc"
+            | "360chrome"
+            | "360chromex"
+            | "centbrowser"
+            | "thorium"
+    )
+}
+
+fn is_restricted_chrome_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    const PREFIXES: &[&str] = &[
+        "chrome://",
+        "edge://",
+        "chrome-extension://",
+        "edge-extension://",
+        "about:",
+        "devtools://",
+        "view-source:",
+        "https://chrome.google.com/webstore",
+        "https://chromewebstore.google.com",
+        "https://microsoftedge.microsoft.com/addons",
+    ];
+    PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+fn clean_browser_title(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| !matches!(c, '\u{200B}' | '\u{FEFF}'))
+        .collect();
+    let mut s = cleaned.trim().to_lowercase();
+    for suffix in [
+        " - google chrome",
+        " - microsoft edge",
+        " - brave",
+        " - chromium",
+        " - vivaldi",
+        " - opera",
+        " - arc",
+        " - thorium",
+    ] {
+        if let Some(pos) = s.rfind(suffix) {
+            s.truncate(pos);
+            s = s.trim_end().to_string();
+            break;
+        }
+    }
+    s
+}
+
+fn browser_window_matches_tab_title(fg_title: &str, tab_title: &str) -> bool {
+    let fg = clean_browser_title(fg_title);
+    let tab = clean_browser_title(tab_title);
+    if fg.is_empty() || tab.is_empty() {
+        return false;
+    }
+    if fg == tab || fg.starts_with(&tab) {
+        return true;
+    }
+    if tab.chars().count() >= 3 && fg.contains(&tab) {
+        return true;
+    }
+    fg.chars().count() >= 8 && tab.starts_with(&fg)
+}
+
+fn terminal_focus_title_score(fg_title: &str, sess_title: &str) -> i32 {
+    let raw_fg = fg_title.trim();
+    let raw_sess = sess_title.trim();
+    if !raw_fg.is_empty() && raw_fg.eq_ignore_ascii_case(raw_sess) {
+        return 200;
+    }
+    let a = normalize_title_for_match(raw_fg);
+    let b = normalize_title_for_match(raw_sess);
+    if a.is_empty() || b.is_empty() {
+        return 0;
+    }
+    if a == b {
+        return 160;
+    }
+    if a.contains(&b) || b.contains(&a) {
+        return 100;
+    }
+    let tokens: Vec<&str> = a
+        .split(|c: char| !c.is_alphanumeric() && (c as u32) < 0x4E00)
+        .filter(|t| t.chars().count() >= 2)
+        .collect();
+    if tokens.is_empty() {
+        return 0;
+    }
+    let matched = tokens.iter().filter(|&&t| b.contains(t)).count();
+    if matched == 0 {
+        return 0;
+    }
+    ((matched as f32 / tokens.len() as f32) * 60.0).round() as i32
+}
+
+/// 根据当前前台聚焦窗口与系统状态，决策最适配的裁剪方案。
+fn resolve_smart_crop_plan(
+    focused: Option<&FocusedWindowInfo>,
+    sessions: &[TerminalSessionInfo],
+    chrome_connected: bool,
+    chrome_tabs: &[ChromeTabInfo],
+    local_capturing_tabs: &HashSet<u32>,
+    chrome_pick_shortcut: Option<&str>,
+) -> SmartCropPlan {
+    let Some(fg) = focused else {
+        return SmartCropPlan::FallbackFullPicker;
+    };
+
+    // 1. 终端窗口：优先精准匹配独立控制台 HWND 或 Windows Terminal 同进程/同标题会话
+    let fg_hwnd_raw = fg.window.hwnd.0 as isize;
+    if let Some(exact_console) = sessions
+        .iter()
+        .find(|s| s.kind == TerminalKind::StandaloneConsole && s.console_hwnd_raw == fg_hwnd_raw)
+    {
+        return SmartCropPlan::Terminal {
+            session: exact_console.clone(),
+            anchor_rect: fg.window.rect,
+        };
+    }
+
+    let is_wt = fg.class_name == "CASCADIA_HOSTING_WINDOW_CLASS"
+        || fg.window.app_key == "windowsterminal";
+    if is_wt {
+        let same_host: Vec<&TerminalSessionInfo> = sessions
+            .iter()
+            .filter(|s| s.kind == TerminalKind::WindowsTerminal && s.host_pid == fg.window.pid)
+            .collect();
+        let pool: Vec<&TerminalSessionInfo> = if !same_host.is_empty() {
+            same_host
+        } else {
+            sessions
+                .iter()
+                .filter(|s| s.kind == TerminalKind::WindowsTerminal)
+                .collect()
+        };
+
+        if pool.len() == 1 {
+            return SmartCropPlan::Terminal {
+                session: pool[0].clone(),
+                anchor_rect: fg.window.rect,
+            };
+        }
+        if pool.len() > 1 {
+            let scored: Vec<(&TerminalSessionInfo, i32)> = pool
+                .iter()
+                .map(|&s| (s, terminal_focus_title_score(&fg.window.title, &s.title)))
+                .collect();
+            let max_score = scored.iter().map(|(_, sc)| *sc).max().unwrap_or(0);
+            let tied: Vec<TerminalSessionInfo> = scored
+                .iter()
+                .filter(|(_, sc)| *sc == max_score)
+                .map(|(s, _)| (*s).clone())
+                .collect();
+
+            if max_score > 0 && tied.len() == 1 {
+                return SmartCropPlan::Terminal {
+                    session: tied.into_iter().next().unwrap(),
+                    anchor_rect: fg.window.rect,
+                };
+            }
+            let candidates = if max_score > 0 {
+                tied
+            } else {
+                pool.into_iter().cloned().collect()
+            };
+            return SmartCropPlan::TerminalDisambiguate {
+                candidates,
+                anchor_rect: fg.window.rect,
+                fallback_window: fg.window.clone(),
+            };
+        }
+    } else if fg.class_name == "ConsoleWindowClass" {
+        if let Some(by_pid) = sessions
+            .iter()
+            .find(|s| s.kind == TerminalKind::StandaloneConsole && s.shell_pid == fg.window.pid)
+        {
+            return SmartCropPlan::Terminal {
+                session: by_pid.clone(),
+                anchor_rect: fg.window.rect,
+            };
+        }
+    }
+
+    // 2. Chromium 浏览器（已连接扩展且窗口匹配扩展活跃普通网页）
+    if chrome_connected && is_chromium_extension_browser(&fg.window.app_key) {
+        let matched_tab = chrome_tabs
+            .iter()
+            .filter(|t| t.active)
+            .find(|t| browser_window_matches_tab_title(&fg.window.title, &t.title));
+
+        if let Some(tab) = matched_tab {
+            if !is_restricted_chrome_url(&tab.url) {
+                if tab.capturing || local_capturing_tabs.contains(&tab.tab_id) {
+                    return SmartCropPlan::ChromeReselect { tab_id: tab.tab_id };
+                }
+                let shortcut_raw = match chrome_pick_shortcut {
+                    Some(s) => s.trim(),
+                    None => DEFAULT_CHROME_PICK_SHORTCUT,
+                };
+                if !shortcut_raw.is_empty() {
+                    if let Some(binding) = HotkeyBinding::parse(shortcut_raw) {
+                        return SmartCropPlan::ChromeTriggerShortcut {
+                            target_hwnd: fg.window.hwnd,
+                            binding,
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. 其余任意桌面程序（以及受限网页/未连扩展浏览器/未探测到会话的终端）：锁定当前聚焦窗口 WGC 局部裁剪
+    SmartCropPlan::FocusedWindow(fg.window.clone())
+}
+
+fn truncate_menu_chars(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        s.to_string()
+    } else {
+        let head: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{head}…")
+    }
+}
+
+fn to_wide_menu(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// 当同一 Windows Terminal 窗口存在多个同名标签页无法按标题唯一区分时，在鼠标处弹出带末行预览的紧凑选择菜单。
+fn show_terminal_disambiguate_menu(
+    host_hwnd: HWND,
+    candidates: &[TerminalSessionInfo],
+) -> TerminalPickChoice {
+    const CMD_SESSION_BASE: u32 = 51000;
+    const CMD_FALLBACK_WGC: u32 = 51999;
+
+    if candidates.is_empty() {
+        return TerminalPickChoice::Cancel;
+    }
+
+    let previews: Vec<String> = candidates
+        .iter()
+        .take(24)
+        .map(|s| {
+            sample_terminal_tail_lines(s.shell_pid, 1)
+                .into_iter()
+                .next()
+                .unwrap_or_default()
+        })
+        .collect();
+
+    let cmd = unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return TerminalPickChoice::Cancel;
+        };
+
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | MF_GRAYED,
+            0,
+            w!("当前窗口有多个同名终端，请选择要裁剪的会话："),
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+
+        for (idx, sess) in candidates.iter().take(24).enumerate() {
+            let tail = previews.get(idx).map(String::as_str).unwrap_or("").trim();
+            let label = if tail.is_empty() {
+                format!(
+                    "[WT] {}  ({} · PID {})",
+                    truncate_menu_chars(&sess.title, 26),
+                    sess.shell_name,
+                    sess.shell_pid
+                )
+            } else {
+                format!(
+                    "[WT] {} ({} · PID {}) — {}",
+                    truncate_menu_chars(&sess.title, 20),
+                    sess.shell_name,
+                    sess.shell_pid,
+                    truncate_menu_chars(tail, 32)
+                )
+            };
+            let wide = to_wide_menu(&label);
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                (CMD_SESSION_BASE + idx as u32) as usize,
+                PCWSTR(wide.as_ptr()),
+            );
+        }
+
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_FALLBACK_WGC as usize,
+            w!("改为直接框选当前窗口画面 (WGC)"),
+        );
+
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(host_hwnd);
+        let selected = TrackPopupMenuEx(
+            menu,
+            (TPM_LEFTALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD).0,
+            pt.x,
+            pt.y,
+            host_hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+        selected.0 as u32
+    };
+
+    if cmd == CMD_FALLBACK_WGC {
+        TerminalPickChoice::FallbackWindowCrop
+    } else if cmd >= CMD_SESSION_BASE {
+        let idx = (cmd - CMD_SESSION_BASE) as usize;
+        candidates
+            .get(idx)
+            .cloned()
+            .map(TerminalPickChoice::Session)
+            .unwrap_or(TerminalPickChoice::Cancel)
+    } else {
+        TerminalPickChoice::Cancel
+    }
+}
+
+#[cfg(test)]
+mod smart_crop_tests {
+    use super::*;
+
+    fn fake_focused(
+        hwnd_id: usize,
+        pid: u32,
+        app_name: &str,
+        title: &str,
+        class_name: &str,
+    ) -> FocusedWindowInfo {
+        FocusedWindowInfo {
+            window: WindowInfo {
+                hwnd: HWND(hwnd_id as *mut _),
+                pid,
+                app_name: app_name.to_string(),
+                app_key: app_name.to_lowercase(),
+                title: title.to_string(),
+                rect: RectI::new(100, 100, 1100, 800),
+                minimized: false,
+            },
+            class_name: class_name.to_string(),
+        }
+    }
+
+    fn fake_term(
+        shell_pid: u32,
+        host_pid: u32,
+        console_hwnd_raw: isize,
+        kind: TerminalKind,
+        title: &str,
+    ) -> TerminalSessionInfo {
+        TerminalSessionInfo {
+            shell_pid,
+            host_pid,
+            console_hwnd_raw,
+            shell_name: "pwsh".to_string(),
+            title: title.to_string(),
+            cols: 120,
+            rows: 36,
+            kind,
+        }
+    }
+
+    #[test]
+    fn routes_standalone_console_by_exact_hwnd() {
+        let fg = fake_focused(0x4001, 2001, "conhost", "Windows PowerShell", "ConsoleWindowClass");
+        let sessions = vec![
+            fake_term(3001, 3001, 0x3001, TerminalKind::StandaloneConsole, "Windows PowerShell"),
+            fake_term(3002, 3002, 0x4001, TerminalKind::StandaloneConsole, "Windows PowerShell"),
+        ];
+        let plan = resolve_smart_crop_plan(Some(&fg), &sessions, false, &[], &HashSet::new(), None);
+        match plan {
+            SmartCropPlan::Terminal { session, .. } => assert_eq!(session.shell_pid, 3002),
+            other => panic!("expected Terminal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn routes_windows_terminal_by_host_pid_and_normalized_title() {
+        let fg = fake_focused(
+            0x5001,
+            8800,
+            "WindowsTerminal",
+            "◐ PinCrop — cargo test",
+            "CASCADIA_HOSTING_WINDOW_CLASS",
+        );
+        let sessions = vec![
+            // 另一个 WT 实例中的同名标签页，应被 host_pid 隔离掉
+            fake_term(1001, 9900, 0, TerminalKind::WindowsTerminal, "✳ PinCrop — cargo test"),
+            // 当前 WT 实例中的其他标签页
+            fake_term(1002, 8800, 0, TerminalKind::WindowsTerminal, "Windows PowerShell"),
+            // 当前 WT 实例中匹配标题（动态 spinner 前缀不同）
+            fake_term(1003, 8800, 0, TerminalKind::WindowsTerminal, "✳ PinCrop — cargo test"),
+        ];
+        let plan = resolve_smart_crop_plan(Some(&fg), &sessions, false, &[], &HashSet::new(), None);
+        match plan {
+            SmartCropPlan::Terminal { session, .. } => assert_eq!(session.shell_pid, 1003),
+            other => panic!("expected Terminal 1003, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn disambiguates_duplicate_titled_windows_terminal_tabs() {
+        let fg = fake_focused(
+            0x5002,
+            8800,
+            "WindowsTerminal",
+            "Windows PowerShell",
+            "CASCADIA_HOSTING_WINDOW_CLASS",
+        );
+        let sessions = vec![
+            fake_term(2001, 8800, 0, TerminalKind::WindowsTerminal, "Windows PowerShell"),
+            fake_term(2002, 8800, 0, TerminalKind::WindowsTerminal, "Windows PowerShell"),
+            fake_term(2003, 8800, 0, TerminalKind::WindowsTerminal, "Ubuntu"),
+        ];
+        let plan = resolve_smart_crop_plan(Some(&fg), &sessions, false, &[], &HashSet::new(), None);
+        match plan {
+            SmartCropPlan::TerminalDisambiguate { candidates, .. } => {
+                let pids: Vec<u32> = candidates.iter().map(|s| s.shell_pid).collect();
+                assert_eq!(pids, vec![2001, 2002]);
+            }
+            other => panic!("expected TerminalDisambiguate, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn routes_chrome_active_tabs_and_respects_custom_shortcut_and_restrictions() {
+        let fg_chrome = fake_focused(
+            0x6001,
+            4000,
+            "chrome",
+            "Claude AI 对话 - Google Chrome",
+            "Chrome_WidgetWin_1",
+        );
+        let tabs = vec![ChromeTabInfo {
+            tab_id: 77,
+            title: "Claude AI 对话".to_string(),
+            url: "https://claude.ai/chat/123".to_string(),
+            active: true,
+            capturing: false,
+            last_accessed: 1000,
+        }];
+
+        // 1. 未捕获普通页 + 默认快捷键（旧版扩展未上报）-> Alt+Shift+P
+        let plan1 = resolve_smart_crop_plan(Some(&fg_chrome), &[], true, &tabs, &HashSet::new(), None);
+        match plan1 {
+            SmartCropPlan::ChromeTriggerShortcut {
+                target_hwnd,
+                binding,
+            } => {
+                assert_eq!(target_hwnd, fg_chrome.window.hwnd);
+                assert_eq!(binding, HotkeyBinding::parse("Alt+Shift+P").unwrap());
+            }
+            other => panic!("expected ChromeTriggerShortcut default, got {other:?}"),
+        }
+
+        // 2. 未捕获普通页 + 自定义扩展快捷键 -> 转发自定义快捷键
+        let plan2 = resolve_smart_crop_plan(
+            Some(&fg_chrome),
+            &[],
+            true,
+            &tabs,
+            &HashSet::new(),
+            Some("Ctrl+Shift+U"),
+        );
+        match plan2 {
+            SmartCropPlan::ChromeTriggerShortcut { binding, .. } => {
+                assert_eq!(binding, HotkeyBinding::parse("Ctrl+Shift+U").unwrap());
+            }
+            other => panic!("expected custom ChromeTriggerShortcut, got {other:?}"),
+        }
+
+        // 3. 用户在 Chrome 清空了快捷键 -> 平滑降级为锁定窗口 WGC 裁剪
+        let plan3 = resolve_smart_crop_plan(
+            Some(&fg_chrome),
+            &[],
+            true,
+            &tabs,
+            &HashSet::new(),
+            Some(""),
+        );
+        assert!(matches!(plan3, SmartCropPlan::FocusedWindow(_)));
+
+        // 4. 该页已在投送中 -> 直接 WS 重选
+        let mut local_cap = HashSet::new();
+        local_cap.insert(77);
+        let plan4 = resolve_smart_crop_plan(Some(&fg_chrome), &[], true, &tabs, &local_cap, None);
+        assert!(matches!(plan4, SmartCropPlan::ChromeReselect { tab_id: 77 }));
+
+        // 5. 受限页面（chrome://settings）-> 自动降级 WGC 窗口裁剪
+        let restricted_fg = fake_focused(
+            0x6002,
+            4000,
+            "chrome",
+            "设置 - Google Chrome",
+            "Chrome_WidgetWin_1",
+        );
+        let restricted_tabs = vec![ChromeTabInfo {
+            tab_id: 88,
+            title: "设置".to_string(),
+            url: "chrome://settings".to_string(),
+            active: true,
+            capturing: false,
+            last_accessed: 2000,
+        }];
+        let plan5 = resolve_smart_crop_plan(
+            Some(&restricted_fg),
+            &[],
+            true,
+            &restricted_tabs,
+            &HashSet::new(),
+            None,
+        );
+        assert!(matches!(plan5, SmartCropPlan::FocusedWindow(_)));
+
+        // 6. 跨浏览器隔离：扩展连在 Chrome，当前聚焦在未连扩展的 Edge -> 降级 WGC 窗口裁剪
+        let fg_edge_other = fake_focused(
+            0x6003,
+            4100,
+            "msedge",
+            "Rust 文档 - 工作 - Microsoft\u{200B} Edge",
+            "Chrome_WidgetWin_1",
+        );
+        let plan6 = resolve_smart_crop_plan(
+            Some(&fg_edge_other),
+            &[],
+            true,
+            &tabs,
+            &HashSet::new(),
+            None,
+        );
+        assert!(matches!(plan6, SmartCropPlan::FocusedWindow(_)));
+
+        // 7. Firefox 等非扩展浏览器 -> 始终走锁定窗口 WGC 裁剪
+        let fg_ff = fake_focused(
+            0x6004,
+            4200,
+            "firefox",
+            "Claude AI 对话 — Mozilla Firefox",
+            "MozillaWindowClass",
+        );
+        let plan7 = resolve_smart_crop_plan(Some(&fg_ff), &[], true, &tabs, &HashSet::new(), None);
+        assert!(matches!(plan7, SmartCropPlan::FocusedWindow(_)));
+    }
+
+    #[test]
+    fn routes_regular_apps_and_empty_focus_fallback() {
+        let fg_code = fake_focused(
+            0x7001,
+            5000,
+            "Code",
+            "app.rs - PinCrop - Visual Studio Code",
+            "Chrome_WidgetWin_1",
+        );
+        let plan = resolve_smart_crop_plan(Some(&fg_code), &[], true, &[], &HashSet::new(), None);
+        match plan {
+            SmartCropPlan::FocusedWindow(w) => assert_eq!(w.app_key, "code"),
+            other => panic!("expected FocusedWindow, got {other:?}"),
+        }
+
+        let fallback = resolve_smart_crop_plan(None, &[], true, &[], &HashSet::new(), None);
+        assert!(matches!(fallback, SmartCropPlan::FallbackFullPicker));
     }
 }

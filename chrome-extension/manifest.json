@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PinCrop 网页浮窗助手",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "指定任意 Chrome 标签页（支持框选局部区域 / 锁定页面元素）实时投送到 PinCrop 置顶浮窗，后台切换标签仍持续刷新，双击浮窗支持滚动、复制与交互。",
   "icons": {
     "16": "icons/icon16.png",

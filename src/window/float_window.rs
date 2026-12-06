@@ -785,9 +785,9 @@ impl FloatWindow {
     /// 绝不主动把源窗口拉到前台或重排其他窗口 Z 序，杜绝挡屏与闪烁。
     fn sync_interact_focus_and_style(&mut self) {
         let mode = self.effective_interact_mode();
-        let enable_float_focus = self.interact_enabled;
+        let enable_float_focus = self.interact_enabled || self.cropping_mode;
         let show_ime_caret =
-            self.interact_enabled && mode == InputForwardMode::BackgroundPostMessage;
+            self.interact_enabled && !self.cropping_mode && mode == InputForwardMode::BackgroundPostMessage;
 
         unsafe {
             let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
@@ -812,6 +812,10 @@ impl FloatWindow {
                 let _ = SetFocus(Some(self.hwnd));
                 let caret_h = (18.0 * self.dpi_scale()).round().max(14.0) as i32;
                 let _ = CreateCaret(self.hwnd, None, 1, caret_h);
+            } else if self.cropping_mode {
+                let _ = DestroyCaret();
+                let _ = SetForegroundWindow(self.hwnd);
+                let _ = SetFocus(Some(self.hwnd));
             } else {
                 let _ = DestroyCaret();
             }
@@ -993,7 +997,15 @@ impl FloatWindow {
         self.hovered_edge = [0.0; 4];
         self.crop_anchor = None;
         self.crop_drag_rect = None;
+        self.sync_interact_focus_and_style();
         self.render_now();
+    }
+
+    fn finish_crop_mode(&mut self) {
+        self.cropping_mode = false;
+        self.crop_anchor = None;
+        self.crop_drag_rect = None;
+        self.sync_interact_focus_and_style();
     }
 
     /// 重置裁剪区域并等比同步窗口尺寸（先释放 `RefCell` 再调 `SetWindowPos`，避免同步 `WM_SIZE` 重入跳过 SwapChain 缩放）。
@@ -1001,9 +1013,7 @@ impl FloatWindow {
         {
             let mut f = float_rc.borrow_mut();
             f.crop_uv = CropUv::FULL;
-            f.cropping_mode = false;
-            f.crop_anchor = None;
-            f.crop_drag_rect = None;
+            f.finish_crop_mode();
             f.render_now();
         }
         Self::sync_window_to_aspect_rc(float_rc);
@@ -2307,8 +2317,7 @@ unsafe extern "system" fn float_wnd_proc(
                             sync_aspect = true;
                         }
                     }
-                    f.crop_anchor = None;
-                    f.cropping_mode = false;
+                    f.finish_crop_mode();
                     f.render_now();
                 } else if f.interact_enabled {
                     if let (Some(tab_id), Some((sx0, sy0))) =
@@ -2570,9 +2579,7 @@ unsafe extern "system" fn float_wnd_proc(
             let action = {
                 let mut f = float_rc.borrow_mut();
                 if f.cropping_mode {
-                    f.cropping_mode = false;
-                    f.crop_anchor = None;
-                    f.crop_drag_rect = None;
+                    f.finish_crop_mode();
                     f.render_now();
                     RUpAction::CancelledCrop
                 } else {
@@ -2724,9 +2731,7 @@ unsafe extern "system" fn float_wnd_proc(
             if !sys_key && vk == 0x1B {
                 let cancelled = if let Ok(mut f) = float_rc.try_borrow_mut() {
                     if f.cropping_mode {
-                        f.cropping_mode = false;
-                        f.crop_anchor = None;
-                        f.crop_drag_rect = None;
+                        f.finish_crop_mode();
                         f.render_now();
                         true
                     } else {

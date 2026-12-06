@@ -79,6 +79,8 @@ pub enum TerminalKind {
 #[derive(Debug, Clone)]
 pub struct TerminalSessionInfo {
     pub shell_pid: u32,
+    pub host_pid: u32,
+    pub console_hwnd_raw: isize,
     pub shell_name: String,
     pub title: String,
     pub cols: usize,
@@ -105,7 +107,7 @@ pub fn discover_terminal_sessions() -> Vec<TerminalSessionInfo> {
         proc_by_pid.insert(pid, (ppid, name));
     }
 
-    let mut wt_candidates: Vec<(u32, String)> = Vec::new();
+    let mut wt_candidates: Vec<(u32, u32, String)> = Vec::new();
     let mut seen_pids: HashSet<u32> = HashSet::new();
 
     // 1. 收集所有 Windows Terminal 下的直接终端 Shell 子进程（跳过 OpenConsole.exe）
@@ -118,12 +120,12 @@ pub fn discover_terminal_sessions() -> Vec<TerminalSessionInfo> {
             continue;
         }
         seen_pids.insert(pid);
-        wt_candidates.push((pid, strip_exe_suffix(name)));
+        wt_candidates.push((pid, *ppid, strip_exe_suffix(name)));
     }
-    wt_candidates.sort_by_key(|(pid, _)| *pid);
+    wt_candidates.sort_by_key(|(pid, _, _)| *pid);
 
     // 2. 收集传统独立 conhost 控制台程序（排除已被 WT 覆盖及自身进程）
-    let mut standalone_candidates: Vec<(u32, String)> = Vec::new();
+    let mut standalone_candidates: Vec<(u32, u32, String)> = Vec::new();
     for &ppid in &conhost_parents {
         if ppid == self_pid || seen_pids.contains(&ppid) {
             continue;
@@ -136,21 +138,23 @@ pub fn discover_terminal_sessions() -> Vec<TerminalSessionInfo> {
             ) {
                 continue;
             }
-            standalone_candidates.push((ppid, strip_exe_suffix(name)));
+            standalone_candidates.push((ppid, ppid, strip_exe_suffix(name)));
         }
     }
-    standalone_candidates.sort_by_key(|(pid, _)| *pid);
+    standalone_candidates.sort_by_key(|(pid, _, _)| *pid);
 
     let mut sessions = Vec::new();
 
-    for (pid, shell_name) in wt_candidates {
-        if let Some(info) = probe_terminal_session(pid, shell_name, TerminalKind::WindowsTerminal) {
+    for (pid, host_pid, shell_name) in wt_candidates {
+        if let Some(info) =
+            probe_terminal_session(pid, host_pid, shell_name, TerminalKind::WindowsTerminal)
+        {
             sessions.push(info);
         }
     }
-    for (pid, shell_name) in standalone_candidates {
+    for (pid, host_pid, shell_name) in standalone_candidates {
         if let Some(info) =
-            probe_terminal_session(pid, shell_name, TerminalKind::StandaloneConsole)
+            probe_terminal_session(pid, host_pid, shell_name, TerminalKind::StandaloneConsole)
         {
             sessions.push(info);
         }
@@ -161,6 +165,7 @@ pub fn discover_terminal_sessions() -> Vec<TerminalSessionInfo> {
 
 fn probe_terminal_session(
     pid: u32,
+    host_pid: u32,
     shell_name: String,
     kind: TerminalKind,
 ) -> Option<TerminalSessionInfo> {
@@ -171,14 +176,17 @@ fn probe_terminal_session(
             return None;
         }
 
-        // 独立控制台过滤掉纯后台无可见窗口的静默服务进程
-        if kind == TerminalKind::StandaloneConsole {
+        // 独立控制台过滤掉纯后台无可见窗口的静默服务进程，并记录真实控制台窗口 HWND
+        let console_hwnd_raw = if kind == TerminalKind::StandaloneConsole {
             let cwnd = GetConsoleWindow();
             if cwnd.is_invalid() || !IsWindowVisible(cwnd).as_bool() {
                 let _ = FreeConsole();
                 return None;
             }
-        }
+            cwnd.0 as isize
+        } else {
+            0
+        };
 
         let title = read_attached_title(&shell_name);
         let dims = open_conout().and_then(|h| {
@@ -196,6 +204,8 @@ fn probe_terminal_session(
         let (cols, rows) = dims?;
         Some(TerminalSessionInfo {
             shell_pid: pid,
+            host_pid,
+            console_hwnd_raw,
             shell_name,
             title,
             cols,

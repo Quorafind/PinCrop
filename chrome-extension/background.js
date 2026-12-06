@@ -60,13 +60,29 @@ async function buildTabsPayload() {
   return list.slice(0, 200);
 }
 
+async function readPickRegionShortcut() {
+  try {
+    if (typeof chrome.commands?.getAll === "function") {
+      const cmds = await chrome.commands.getAll();
+      const item = cmds.find((c) => c.name === "pick-region");
+      if (item) {
+        return String(item.shortcut || "");
+      }
+    }
+  } catch (_) {}
+  return "Alt+Shift+P";
+}
+
 async function syncTabsToPinCropNow() {
   clearTimeout(syncTabsTimer);
   syncTabsTimer = null;
   if (!lastWsConnected) return;
   try {
-    const tabs = await buildTabsPayload();
-    await sendToOffscreen({ type: "send_tabs_list", tabs });
+    const [tabs, pickShortcut] = await Promise.all([
+      buildTabsPayload(),
+      readPickRegionShortcut(),
+    ]);
+    await sendToOffscreen({ type: "send_tabs_list", tabs, pickShortcut });
   } catch (_) {}
 }
 

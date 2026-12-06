@@ -76,7 +76,11 @@ pub enum ChromeBridgeEvent {
     ClipboardText {
         text: String,
     },
-    TabsUpdated(Vec<ChromeTabInfo>),
+    TabsUpdated {
+        tabs: Vec<ChromeTabInfo>,
+        /// 扩展上报的 `pick-region` 当前实际快捷键（`None` 表示旧版扩展未上报；`Some("")` 表示用户已清空）。
+        pick_shortcut: Option<String>,
+    },
     ConnectionChanged(bool),
 }
 
@@ -984,7 +988,14 @@ pub fn parse_client_event_json(raw: &str) -> Option<ChromeBridgeEvent> {
                     last_accessed,
                 });
             }
-            Some(ChromeBridgeEvent::TabsUpdated(tabs))
+            let pick_shortcut = fields
+                .get("pickShortcut")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
+            Some(ChromeBridgeEvent::TabsUpdated {
+                tabs,
+                pick_shortcut,
+            })
         }
         _ => None,
     }
@@ -1311,10 +1322,14 @@ mod tests {
 
     #[test]
     fn json_event_parser_parses_tabs_list_with_unicode_and_booleans() {
-        let raw = r#"{"type":"tabs_list","tabs":[{"tabId":101,"title":"GitHub - \"PinCrop\" 中文","url":"https://github.com/org/repo?a=1&b=2","active":true,"capturing":false,"lastAccessed":1733450000123},{"tabId":202,"title":"Bilibili","url":"https://www.bilibili.com/video/BV1","active":false,"capturing":true,"lastAccessed":1733449999000}]}"#;
+        let raw = r#"{"type":"tabs_list","pickShortcut":"Ctrl+Shift+U","tabs":[{"tabId":101,"title":"GitHub - \"PinCrop\" 中文","url":"https://github.com/org/repo?a=1&b=2","active":true,"capturing":false,"lastAccessed":1733450000123},{"tabId":202,"title":"Bilibili","url":"https://www.bilibili.com/video/BV1","active":false,"capturing":true,"lastAccessed":1733449999000}]}"#;
         let ev = parse_client_event_json(raw).expect("parse tabs_list");
         match ev {
-            ChromeBridgeEvent::TabsUpdated(tabs) => {
+            ChromeBridgeEvent::TabsUpdated {
+                tabs,
+                pick_shortcut,
+            } => {
+                assert_eq!(pick_shortcut.as_deref(), Some("Ctrl+Shift+U"));
                 assert_eq!(tabs.len(), 2);
                 assert_eq!(tabs[0].tab_id, 101);
                 assert_eq!(tabs[0].title, "GitHub - \"PinCrop\" 中文");

@@ -39,6 +39,24 @@ pub struct AppGroup {
     pub windows: Vec<WindowInfo>,
 }
 
+/// 当前前台聚焦窗口的完整元信息（含 Win32 窗口类名，用于智能识别终端/浏览器/普通程序）。
+#[derive(Debug, Clone)]
+pub struct FocusedWindowInfo {
+    pub window: WindowInfo,
+    pub class_name: String,
+}
+
+fn is_system_shell_class(cls_name: &str) -> bool {
+    matches!(
+        cls_name,
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "Windows.UI.Core.CoreWindow"
+    )
+}
+
 /// 枚举当前桌面所有可采集顶层窗口（按 Z-Order 从前到后排列）。
 pub fn enumerate_windows(include_minimized: bool) -> Vec<WindowInfo> {
     struct Ctx {
@@ -87,14 +105,7 @@ pub fn enumerate_windows(include_minimized: bool) -> Vec<WindowInfo> {
             let mut cls_buf = [0u16; 128];
             let cls_len = GetClassNameW(hwnd, &mut cls_buf) as usize;
             let cls_name = String::from_utf16_lossy(&cls_buf[..cls_len]);
-            if matches!(
-                cls_name.as_str(),
-                "Progman"
-                    | "WorkerW"
-                    | "Shell_TrayWnd"
-                    | "Shell_SecondaryTrayWnd"
-                    | "Windows.UI.Core.CoreWindow"
-            ) {
+            if is_system_shell_class(cls_name.as_str()) {
                 return BOOL(1);
             }
 
@@ -187,6 +198,89 @@ pub fn query_window_app(hwnd: HWND) -> (String, String) {
         return ("Unknown".to_string(), "unknown".to_string());
     }
     query_process_name(pid)
+}
+
+/// 查询指定外部顶层窗口的完整聚焦元信息（自动过滤自身进程、最小化、DWM 隐藏与系统外壳窗口）。
+pub fn query_external_focused_window(hwnd: HWND) -> Option<FocusedWindowInfo> {
+    if hwnd.is_invalid() {
+        return None;
+    }
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool()
+            || !IsWindowVisible(hwnd).as_bool()
+            || IsIconic(hwnd).as_bool()
+        {
+            return None;
+        }
+
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return None;
+        }
+
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        if cloaked != 0 {
+            return None;
+        }
+
+        let mut cls_buf = [0u16; 128];
+        let cls_len = GetClassNameW(hwnd, &mut cls_buf) as usize;
+        let class_name = String::from_utf16_lossy(&cls_buf[..cls_len]);
+        if is_system_shell_class(&class_name) {
+            return None;
+        }
+
+        let mut rc = RECT::default();
+        let got_dwm = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rc as *mut RECT as *mut _,
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_ok();
+        if !got_dwm && GetWindowRect(hwnd, &mut rc).is_err() {
+            return None;
+        }
+        let rect = RectI::new(rc.left, rc.top, rc.right, rc.bottom);
+        if rect.width() < 40 || rect.height() < 40 {
+            return None;
+        }
+
+        let (app_name, app_key) = query_process_name(pid);
+
+        let mut title_buf = [0u16; 512];
+        let title_len = GetWindowTextW(hwnd, &mut title_buf) as usize;
+        let title = if title_len > 0 {
+            String::from_utf16_lossy(&title_buf[..title_len])
+        } else if matches!(
+            class_name.as_str(),
+            "ConsoleWindowClass" | "CASCADIA_HOSTING_WINDOW_CLASS"
+        ) {
+            app_name.clone()
+        } else {
+            return None;
+        };
+
+        Some(FocusedWindowInfo {
+            window: WindowInfo {
+                hwnd,
+                pid,
+                app_name,
+                app_key,
+                title,
+                rect,
+                minimized: false,
+            },
+            class_name,
+        })
+    }
 }
 
 /// 为“按程序跟随采集”选择当前最合适的活跃窗口：

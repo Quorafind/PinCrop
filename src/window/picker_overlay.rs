@@ -87,6 +87,7 @@ pub struct PickerOverlay {
     text_format: IDWriteTextFormat,
     virtual_origin: (i32, i32),
     size: (u32, u32),
+    focused_only: bool,
     candidates: Vec<WindowInfo>,
     hovered_idx: Option<usize>,
     dragging: bool,
@@ -99,9 +100,27 @@ pub struct PickerOverlay {
 
 impl PickerOverlay {
     pub fn open(gfx: Rc<GraphicsDevice>, host_hwnd: HWND) -> Result<Rc<RefCell<Self>>> {
+        let candidates = enumerate_windows(false);
+        Self::open_internal(gfx, host_hwnd, candidates, false)
+    }
+
+    /// 锁定单个聚焦窗口直接局部裁剪模式：高亮该窗口、无需按住 Alt 直接拖拽即可裁局部，单击/Enter 捕整窗。
+    pub fn open_for_window(
+        gfx: Rc<GraphicsDevice>,
+        host_hwnd: HWND,
+        target: WindowInfo,
+    ) -> Result<Rc<RefCell<Self>>> {
+        Self::open_internal(gfx, host_hwnd, vec![target], true)
+    }
+
+    fn open_internal(
+        gfx: Rc<GraphicsDevice>,
+        host_hwnd: HWND,
+        candidates: Vec<WindowInfo>,
+        focused_only: bool,
+    ) -> Result<Rc<RefCell<Self>>> {
         register_picker_class()?;
 
-        let candidates = enumerate_windows(false);
         let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
         let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
         let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(1);
@@ -203,7 +222,11 @@ impl PickerOverlay {
 
         let mut pt = POINT::default();
         let _ = unsafe { GetCursorPos(&mut pt) };
-        let initial_hover = find_candidate_at(&candidates, pt.x, pt.y);
+        let initial_hover = if focused_only {
+            (!candidates.is_empty()).then_some(0)
+        } else {
+            find_candidate_at(&candidates, pt.x, pt.y)
+        };
 
         let overlay = Rc::new(RefCell::new(Self {
             hwnd,
@@ -216,6 +239,7 @@ impl PickerOverlay {
             text_format,
             virtual_origin: (ox, oy),
             size: (actual_w, actual_h),
+            focused_only,
             candidates,
             hovered_idx: initial_hover,
             dragging: false,
@@ -331,17 +355,31 @@ impl PickerOverlay {
                     }
                 } else if let Some(idx) = self.hovered_idx {
                     let c = &self.candidates[idx];
-                    (
-                        Some(c.rect),
-                        &accent_brush,
-                        format!(
-                            "[{}] {} ({}×{})  ·  单击采集程序 / 拖拽选区域 / Alt+拖拽裁窗口 / Esc 取消",
-                            c.app_name,
-                            c.title,
-                            c.rect.width(),
-                            c.rect.height()
-                        ),
-                    )
+                    if self.focused_only {
+                        (
+                            Some(c.rect),
+                            &alt_brush,
+                            format!(
+                                "智能裁剪 [{}] {} ({}×{})  ·  拖拽框选局部 / 单击或 Enter 捕整窗 / Esc 取消",
+                                c.app_name,
+                                c.title,
+                                c.rect.width(),
+                                c.rect.height()
+                            ),
+                        )
+                    } else {
+                        (
+                            Some(c.rect),
+                            &accent_brush,
+                            format!(
+                                "[{}] {} ({}×{})  ·  单击采集程序 / 拖拽选区域 / Alt+拖拽裁窗口 / Esc 取消",
+                                c.app_name,
+                                c.title,
+                                c.rect.width(),
+                                c.rect.height()
+                            ),
+                        )
+                    }
                 } else {
                     (
                         None,
@@ -588,7 +626,7 @@ unsafe extern "system" fn picker_wnd_proc(
                 if p.dragging {
                     p.drag_current = (pt.x, pt.y);
                     p.render();
-                } else {
+                } else if !p.focused_only {
                     let next = find_candidate_at(&p.candidates, pt.x, pt.y);
                     if next != p.hovered_idx {
                         p.hovered_idx = next;
@@ -606,8 +644,13 @@ unsafe extern "system" fn picker_wnd_proc(
                 p.dragging = true;
                 p.drag_start = (pt.x, pt.y);
                 p.drag_current = (pt.x, pt.y);
-                p.drag_window_idx = find_candidate_at(&p.candidates, pt.x, pt.y);
-                p.alt_window_crop = alt_down && p.drag_window_idx.is_some();
+                if p.focused_only {
+                    p.drag_window_idx = (!p.candidates.is_empty()).then_some(0);
+                    p.alt_window_crop = p.drag_window_idx.is_some();
+                } else {
+                    p.drag_window_idx = find_candidate_at(&p.candidates, pt.x, pt.y);
+                    p.alt_window_crop = alt_down && p.drag_window_idx.is_some();
+                }
             }
             unsafe {
                 SetCapture(hwnd);
@@ -633,8 +676,25 @@ unsafe extern "system" fn picker_wnd_proc(
                 let dy = (p.drag_current.1 - p.drag_start.1).abs();
 
                 if dx < 8 && dy < 8 {
-                    // 单击：默认以程序为标准采集（自动跟随该程序活跃窗口）
-                    if let Some(idx) = p.drag_window_idx.or(p.hovered_idx) {
+                    if p.focused_only {
+                        // 锁定单窗模式：点击窗口内捕获整窗，点击窗口外暗区取消
+                        p.candidates.first().and_then(|c| {
+                            let inside = pt.x >= c.rect.left
+                                && pt.x < c.rect.right
+                                && pt.y >= c.rect.top
+                                && pt.y < c.rect.bottom;
+                            inside.then(|| PickResult {
+                                target: CaptureTarget::Window(c.hwnd),
+                                title: format!("[{}] {}", c.app_name, c.title),
+                                app_info: Some((c.app_name.clone(), c.app_key.clone())),
+                                follow_app: false,
+                                crop_uv: CropUv::FULL,
+                                window_crop_screen_rect: None,
+                                initial_rect: None,
+                            })
+                        })
+                    } else if let Some(idx) = p.drag_window_idx.or(p.hovered_idx) {
+                        // 单击：默认以程序为标准采集（自动跟随该程序活跃窗口）
                         let c = &p.candidates[idx];
                         Some(PickResult {
                             target: CaptureTarget::Window(c.hwnd),
@@ -667,24 +727,32 @@ unsafe extern "system" fn picker_wnd_proc(
                     if sel.width() < 16 || sel.height() < 16 {
                         None
                     } else if p.alt_window_crop {
-                        // Alt+拖拽：绑定具体窗口局部相对区域，并保留屏幕选区待 WGC 按真实纹理边框校准
+                        // 窗口局部裁剪：绑定具体窗口局部相对区域，并保留屏幕选区待 WGC 按真实纹理边框校准
                         if let Some(idx) = p.drag_window_idx {
                             let c = &p.candidates[idx];
-                            let uv = CropUv::from_sub_rect(c.rect, sel);
                             let clamped = c.rect.intersect(sel);
-                            Some(PickResult {
-                                target: CaptureTarget::Window(c.hwnd),
-                                title: format!("[{}] {} (局部)", c.app_name, c.title),
-                                app_info: Some((c.app_name.clone(), c.app_key.clone())),
-                                follow_app: false,
-                                crop_uv: uv,
-                                window_crop_screen_rect: Some(if clamped.is_empty() { sel } else { clamped }),
-                                initial_rect: if clamped.is_empty() {
-                                    None
-                                } else {
-                                    Some(clamped)
-                                },
-                            })
+                            if p.focused_only && (clamped.width() < 16 || clamped.height() < 16) {
+                                None
+                            } else {
+                                let uv = CropUv::from_sub_rect(c.rect, sel);
+                                Some(PickResult {
+                                    target: CaptureTarget::Window(c.hwnd),
+                                    title: format!("[{}] {} (局部)", c.app_name, c.title),
+                                    app_info: Some((c.app_name.clone(), c.app_key.clone())),
+                                    follow_app: false,
+                                    crop_uv: uv,
+                                    window_crop_screen_rect: Some(if clamped.is_empty() {
+                                        sel
+                                    } else {
+                                        clamped
+                                    }),
+                                    initial_rect: if clamped.is_empty() {
+                                        None
+                                    } else {
+                                        Some(clamped)
+                                    },
+                                })
+                            }
                         } else {
                             None
                         }
@@ -747,6 +815,31 @@ unsafe extern "system" fn picker_wnd_proc(
                 if let Some(h) = to_destroy {
                     unsafe {
                         let _ = DestroyWindow(h);
+                    }
+                }
+            } else if wparam.0 == 0x0D {
+                let whole_window = {
+                    let p = picker_rc.borrow();
+                    if p.focused_only {
+                        p.candidates.first().map(|c| PickResult {
+                            target: CaptureTarget::Window(c.hwnd),
+                            title: format!("[{}] {}", c.app_name, c.title),
+                            app_info: Some((c.app_name.clone(), c.app_key.clone())),
+                            follow_app: false,
+                            crop_uv: CropUv::FULL,
+                            window_crop_screen_rect: None,
+                            initial_rect: None,
+                        })
+                    } else {
+                        None
+                    }
+                };
+                if whole_window.is_some() {
+                    let to_destroy = picker_rc.borrow_mut().finish_and_take_hwnd(whole_window);
+                    if let Some(h) = to_destroy {
+                        unsafe {
+                            let _ = DestroyWindow(h);
+                        }
                     }
                 }
             }

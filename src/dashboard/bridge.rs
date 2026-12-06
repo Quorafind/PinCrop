@@ -144,7 +144,7 @@ pub struct DashboardSnapshot {
     pub workspaces: Vec<SavedWorkspaceItem>,
     pub bookmarks: Vec<SavedBookmarkItem>,
     pub hotkeys: HotkeyConfig,
-    pub hotkey_ok: [bool; 3],
+    pub hotkey_ok: [bool; HotkeyAction::COUNT],
     pub status_notice: Option<String>,
     pub hotkey_notice: Option<String>,
 }
@@ -165,7 +165,7 @@ impl Default for DashboardSnapshot {
             workspaces: Vec::new(),
             bookmarks: Vec::new(),
             hotkeys: HotkeyConfig::default(),
-            hotkey_ok: [true; 3],
+            hotkey_ok: [true; HotkeyAction::COUNT],
             status_notice: None,
             hotkey_notice: None,
         }

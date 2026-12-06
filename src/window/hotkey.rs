@@ -11,18 +11,23 @@ use windows::Win32::{
 pub const HOTKEY_NEW_FLOAT: i32 = 1;
 pub const HOTKEY_TOGGLE_ALL: i32 = 2;
 pub const HOTKEY_ESCAPE_THROUGH: i32 = 3;
+pub const HOTKEY_SMART_CROP: i32 = 4;
 
-/// PinCrop 支持自定义的三项全局快捷键动作。
+/// PinCrop 支持自定义的全局快捷键动作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HotkeyAction {
     NewFloat,
+    SmartCrop,
     ToggleAll,
     EscapeThrough,
 }
 
 impl HotkeyAction {
-    pub const ALL: [HotkeyAction; 3] = [
+    pub const COUNT: usize = 4;
+
+    pub const ALL: [HotkeyAction; Self::COUNT] = [
         HotkeyAction::NewFloat,
+        HotkeyAction::SmartCrop,
         HotkeyAction::ToggleAll,
         HotkeyAction::EscapeThrough,
     ];
@@ -30,6 +35,7 @@ impl HotkeyAction {
     pub const fn id(self) -> i32 {
         match self {
             Self::NewFloat => HOTKEY_NEW_FLOAT,
+            Self::SmartCrop => HOTKEY_SMART_CROP,
             Self::ToggleAll => HOTKEY_TOGGLE_ALL,
             Self::EscapeThrough => HOTKEY_ESCAPE_THROUGH,
         }
@@ -38,14 +44,16 @@ impl HotkeyAction {
     pub const fn index(self) -> usize {
         match self {
             Self::NewFloat => 0,
-            Self::ToggleAll => 1,
-            Self::EscapeThrough => 2,
+            Self::SmartCrop => 1,
+            Self::ToggleAll => 2,
+            Self::EscapeThrough => 3,
         }
     }
 
     pub const fn title(self) -> &'static str {
         match self {
             Self::NewFloat => "屏幕拾取器",
+            Self::SmartCrop => "聚焦程序智能裁剪",
             Self::ToggleAll => "隐藏 / 恢复全部浮窗",
             Self::EscapeThrough => "点击穿透逃生",
         }
@@ -54,6 +62,7 @@ impl HotkeyAction {
     pub const fn description(self) -> &'static str {
         match self {
             Self::NewFloat => "打开全屏拾取器新建浮窗（单击选程序 / 拖拽框选 / Alt+拖拽窗口局部）",
+            Self::SmartCrop => "自动识别当前前台程序并切换最适配方案裁剪（终端矢量 / 网页扩展 / 窗口局部）",
             Self::ToggleAll => "一键隐藏或恢复显示全部活跃浮窗",
             Self::EscapeThrough => "一键解除所有穿透浮窗，再次按下可恢复穿透状态",
         }
@@ -155,6 +164,7 @@ impl HotkeyBinding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HotkeyConfig {
     pub new_float: HotkeyBinding,
+    pub smart_crop: HotkeyBinding,
     pub toggle_all: HotkeyBinding,
     pub escape_through: HotkeyBinding,
 }
@@ -163,6 +173,7 @@ impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
             new_float: HotkeyBinding::new(true, true, false, b'N' as u32),
+            smart_crop: HotkeyBinding::new(true, true, false, b'C' as u32),
             toggle_all: HotkeyBinding::new(true, true, false, b'H' as u32),
             escape_through: HotkeyBinding::new(true, true, false, b'T' as u32),
         }
@@ -173,6 +184,7 @@ impl HotkeyConfig {
     pub const fn get(&self, action: HotkeyAction) -> HotkeyBinding {
         match action {
             HotkeyAction::NewFloat => self.new_float,
+            HotkeyAction::SmartCrop => self.smart_crop,
             HotkeyAction::ToggleAll => self.toggle_all,
             HotkeyAction::EscapeThrough => self.escape_through,
         }
@@ -181,6 +193,7 @@ impl HotkeyConfig {
     pub fn set(&mut self, action: HotkeyAction, binding: HotkeyBinding) {
         match action {
             HotkeyAction::NewFloat => self.new_float = binding,
+            HotkeyAction::SmartCrop => self.smart_crop = binding,
             HotkeyAction::ToggleAll => self.toggle_all = binding,
             HotkeyAction::EscapeThrough => self.escape_through = binding,
         }
@@ -283,7 +296,7 @@ pub struct HotkeyManager {
 }
 
 impl HotkeyManager {
-    pub fn register(hwnd: HWND, config: &HotkeyConfig) -> (Self, [bool; 3]) {
+    pub fn register(hwnd: HWND, config: &HotkeyConfig) -> (Self, [bool; HotkeyAction::COUNT]) {
         let mut mgr = Self {
             hwnd,
             registered: Vec::new(),
@@ -306,22 +319,26 @@ impl HotkeyManager {
     }
 
     /// 录制快捷键时临时挂起旧热键（防止按下旧组合键触发系统动作）；结束录制后自动恢复。
-    pub fn set_suspended(&mut self, suspended: bool, config: &HotkeyConfig) -> [bool; 3] {
+    pub fn set_suspended(
+        &mut self,
+        suspended: bool,
+        config: &HotkeyConfig,
+    ) -> [bool; HotkeyAction::COUNT] {
         self.suspended = suspended;
         if suspended {
             self.unregister_all();
-            [true; 3]
+            [true; HotkeyAction::COUNT]
         } else {
             self.apply_config(config)
         }
     }
 
-    pub fn apply_config(&mut self, config: &HotkeyConfig) -> [bool; 3] {
+    pub fn apply_config(&mut self, config: &HotkeyConfig) -> [bool; HotkeyAction::COUNT] {
         self.unregister_all();
         if self.suspended {
-            return [true; 3];
+            return [true; HotkeyAction::COUNT];
         }
-        let mut status = [false; 3];
+        let mut status = [false; HotkeyAction::COUNT];
         for action in HotkeyAction::ALL {
             let binding = config.get(action);
             if !binding.is_valid() {
@@ -380,6 +397,11 @@ mod tests {
     #[test]
     fn hotkey_config_detects_internal_conflict() {
         let cfg = HotkeyConfig::default();
+        assert_eq!(cfg.smart_crop.format_display(), "Ctrl+Alt+C");
+        assert_eq!(
+            cfg.conflict_with(HotkeyAction::NewFloat, cfg.smart_crop),
+            Some(HotkeyAction::SmartCrop)
+        );
         assert_eq!(
             cfg.conflict_with(HotkeyAction::NewFloat, cfg.toggle_all),
             Some(HotkeyAction::ToggleAll)

@@ -177,10 +177,10 @@ PinCrop/
 
 ### 方式一：直接下载 Release 绿色包（推荐）
 
-1. 前往本仓库 **[Releases 页面](https://github.com/Quorafind/PinCrop/releases/latest)** 下载最新压缩包：`PinCrop-v0.1.0-windows-x64.zip`。
+1. 前往本仓库 **[Releases 页面](https://github.com/Quorafind/PinCrop/releases/latest)** 下载最新压缩包：`PinCrop-v0.2.0-windows-x64.zip`。
 2. 解压至任意文件夹，直接双击 **`pincrop.exe`** 即可运行（无需安装任何运行库，支持 Windows 10 1903+ / Windows 11 x64）。
 3. **（可选）启用 Chrome 网页后台局部投送**：
-   - 点击 PinCrop 顶部标题栏右上角的 **🌐 浏览器图标**（或托盘菜单 →「打开 Chrome 扩展目录」），自动定位压缩包自带的 `chrome-extension/` 文件夹（也可在 Release 页面按需单独下载 `PinCrop-chrome-extension-v0.1.0.zip`）；
+   - 点击 PinCrop 顶部标题栏右上角的 **🌐 浏览器图标**（或托盘菜单 →「打开 Chrome 扩展目录」），自动定位压缩包自带的 `chrome-extension/` 文件夹（也可在 Release 页面按需单独下载 `PinCrop-chrome-extension-v0.2.0.zip`）；
    - 在 Chrome / Edge 地址栏打开 `chrome://extensions`，右上角开启 **「开发者模式」** → 点击 **「加载已解压的扩展程序」** → 选择该 `chrome-extension` 文件夹即可自动连上 PinCrop（标题栏地球图标亮起翠绿）。
 
 ### 方式二：从源码编译
@@ -210,6 +210,7 @@ cargo build --release
 | 默认快捷键 | 功能 |
 | --- | --- |
 | `Ctrl + Alt + N` | 打开多屏拾取器，单击捕获窗口或拖拽框选局部区域 |
+| `Ctrl + Alt + C` | **聚焦程序智能裁剪**：自动识别当前前台程序并切换最适配方案（终端直接弹出矢量浮窗并进入网格裁剪 / 已连扩展的浏览器直接唤起网页局部框选 / 其他程序锁定当前窗口直接拖拽裁局部） |
 | `Ctrl + Alt + H` | 一键隐藏 / 恢复显示全部浮窗 |
 | `Ctrl + Alt + T` | 点击穿透逃生：一键解除全部穿透浮窗（再按一次恢复） |
 | `Alt + Shift + P`（Chrome 内） | 框选当前网页局部区域（按住 `Shift` 单击锁定单个 DOM 元素）并投送到 PinCrop |

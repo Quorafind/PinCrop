@@ -470,10 +470,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.type === "send_tabs_list") {
-    const ok = sendJson({
+    const payload = {
       type: "tabs_list",
       tabs: Array.isArray(msg.tabs) ? msg.tabs : [],
-    });
+    };
+    if (typeof msg.pickShortcut === "string") {
+      payload.pickShortcut = msg.pickShortcut;
+    }
+    const ok = sendJson(payload);
     sendResponse({ ok });
     return;
   }

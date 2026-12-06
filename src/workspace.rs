@@ -576,6 +576,8 @@ pub fn serialize_store_json(store: &WorkspaceStore) -> String {
     }
     out.push_str("  ],\n  \"hotkeys\": {\n    \"new_float\": ");
     escape_json_str(&store.hotkeys.new_float.format_display(), &mut out);
+    out.push_str(",\n    \"smart_crop\": ");
+    escape_json_str(&store.hotkeys.smart_crop.format_display(), &mut out);
     out.push_str(",\n    \"toggle_all\": ");
     escape_json_str(&store.hotkeys.toggle_all.format_display(), &mut out);
     out.push_str(",\n    \"escape_through\": ");
@@ -948,6 +950,13 @@ pub fn parse_store_json(raw: &str) -> Option<WorkspaceStore> {
             store.hotkeys.new_float = b;
         }
         if let Some(b) = hk
+            .get("smart_crop")
+            .and_then(JsonVal::as_str)
+            .and_then(HotkeyBinding::parse)
+        {
+            store.hotkeys.smart_crop = b;
+        }
+        if let Some(b) = hk
             .get("toggle_all")
             .and_then(JsonVal::as_str)
             .and_then(HotkeyBinding::parse)
@@ -1020,10 +1029,17 @@ mod tests {
         });
 
         store.hotkeys.new_float = HotkeyBinding::parse("Ctrl+Shift+Q").unwrap();
+        store.hotkeys.smart_crop = HotkeyBinding::parse("Ctrl+Alt+X").unwrap();
         let raw = serialize_store_json(&store);
         let parsed = parse_store_json(&raw).expect("parse roundtrip");
         assert_eq!(parsed.hotkeys.new_float, HotkeyBinding::parse("Ctrl+Shift+Q").unwrap());
+        assert_eq!(parsed.hotkeys.smart_crop, HotkeyBinding::parse("Ctrl+Alt+X").unwrap());
         assert_eq!(parsed.hotkeys.toggle_all, HotkeyConfig::default().toggle_all);
+
+        // 旧版配置缺失 smart_crop 字段时应安全回退默认 Ctrl+Alt+C
+        let legacy_json = r#"{"version":1,"bookmarks":[],"workspaces":[],"hotkeys":{"new_float":"Ctrl+Alt+N","toggle_all":"Ctrl+Alt+H","escape_through":"Ctrl+Alt+T"}}"#;
+        let legacy_parsed = parse_store_json(legacy_json).expect("parse legacy");
+        assert_eq!(legacy_parsed.hotkeys.smart_crop, HotkeyConfig::default().smart_crop);
         assert_eq!(parsed.bookmarks.len(), 1);
         assert_eq!(parsed.bookmarks[0].name, "前端调试 \"Chrome\"");
         assert_eq!(parsed.bookmarks[0].content_rect, RectI::new(-1800, 100, -1200, 500));
@@ -1052,6 +1068,8 @@ mod tests {
         let sessions = vec![
             TerminalSessionInfo {
                 shell_pid: 100,
+                host_pid: 0,
+                console_hwnd_raw: 0,
                 shell_name: "powershell".to_string(),
                 title: "Windows PowerShell".to_string(),
                 cols: 120,
@@ -1060,6 +1078,8 @@ mod tests {
             },
             TerminalSessionInfo {
                 shell_pid: 200,
+                host_pid: 0,
+                console_hwnd_raw: 0,
                 shell_name: "powershell".to_string(),
                 title: "◑ verve-wpt HTML 解析器与 CSSOM 改动".to_string(),
                 cols: 188,
@@ -1097,6 +1117,8 @@ mod tests {
         let sessions = vec![
             TerminalSessionInfo {
                 shell_pid: 1001,
+                host_pid: 0,
+                console_hwnd_raw: 0,
                 shell_name: "powershell".to_string(),
                 title: "Windows PowerShell".to_string(),
                 cols: 120,
@@ -1105,6 +1127,8 @@ mod tests {
             },
             TerminalSessionInfo {
                 shell_pid: 1002,
+                host_pid: 0,
+                console_hwnd_raw: 0,
                 shell_name: "powershell".to_string(),
                 title: "Windows PowerShell".to_string(),
                 cols: 120,
@@ -1113,6 +1137,8 @@ mod tests {
             },
             TerminalSessionInfo {
                 shell_pid: 1003,
+                host_pid: 0,
+                console_hwnd_raw: 0,
                 shell_name: "powershell".to_string(),
                 title: "Windows PowerShell".to_string(),
                 cols: 120,

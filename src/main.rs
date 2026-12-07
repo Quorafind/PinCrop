@@ -16,7 +16,7 @@ use std::{sync::mpsc, thread};
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE},
+        Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM},
         System::{
             Threading::CreateMutexW,
             WinRT::{RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize},
@@ -25,7 +25,10 @@ use windows::{
             HiDpi::{
                 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
             },
-            WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
+            WindowsAndMessaging::{
+                AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, MB_ICONERROR,
+                MB_OK, MessageBoxW, PostMessageW,
+            },
         },
     },
     core::{PCWSTR, w},
@@ -56,6 +59,24 @@ fn acquire_single_instance() -> Option<SingleInstanceGuard> {
     }
 }
 
+fn notify_existing_instance(open_picker: bool) {
+    unsafe {
+        if let Ok(host_hwnd) = FindWindowW(app::HOST_CLASS_NAME, PCWSTR::null()) {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(host_hwnd, Some(&mut pid));
+            if pid != 0 {
+                let _ = AllowSetForegroundWindow(pid);
+            }
+            let _ = PostMessageW(
+                Some(host_hwnd),
+                app::WM_APP_ACTIVATE_EXISTING,
+                WPARAM(usize::from(open_picker)),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
 fn main() {
     // 必须在创建任何窗口之前启用 Per-Monitor V2 DPI 感知
     unsafe {
@@ -69,7 +90,10 @@ fn main() {
     let _guard = if !is_smoke {
         match acquire_single_instance() {
             Some(g) => Some(g),
-            None => return,
+            None => {
+                notify_existing_instance(open_picker);
+                return;
+            }
         }
     } else {
         None

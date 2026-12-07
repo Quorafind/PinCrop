@@ -14,19 +14,22 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
-        Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint},
+        Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+        },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
                 AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
                 DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetForegroundWindow,
-                GetMessageW, GetWindowLongPtrW, IsIconic, KillTimer, MF_GRAYED, MF_SEPARATOR,
-                MF_STRING, MSG, PostQuitMessage, RegisterClassExW, SW_RESTORE, SW_SHOWNORMAL,
-                SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, TPM_LEFTALIGN,
-                TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_DESTROY,
-                WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW,
-                WS_OVERLAPPED,
+                GetMessageW, GetWindowLongPtrW, HWND_TOP, HWND_TOPMOST, IsIconic, KillTimer,
+                MF_GRAYED, MF_SEPARATOR, MF_STRING, MONITORINFOF_PRIMARY, MSG, PostQuitMessage,
+                RegisterClassExW, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+                SetWindowPos, ShowWindow, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+                TrackPopupMenuEx, TranslateMessage, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
+                WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
             },
         },
     },
@@ -42,7 +45,7 @@ use crate::{
     dashboard::{
         ActiveFloatItem, ActiveFloatKind, DashboardBridge, FloatLivePreview, SavedBookmarkItem,
         SavedWorkspaceItem, TargetChromeTabItem, TargetTerminalItem, TargetWindowItem, UiCommand,
-        WM_APP_DASHBOARD_CMD, extract_url_domain,
+        WM_APP_DASHBOARD_CMD, WorkspacePreviewBox, extract_url_domain,
     },
     graphics::device::GraphicsDevice,
     input::{are_hotkey_modifiers_pressed, send_shortcut_to_foreground},
@@ -72,12 +75,15 @@ use crate::{
         window_thumb::{WindowPreviewState, sample_window_thumbnail},
     },
     workspace::{
-        SavedItem, SavedSource, SavedWorkspace, WorkspaceStore, match_saved_terminal,
-        match_saved_window, normalize_title_for_match,
+        SavedItem, SavedSource, SavedWorkspace, WorkspaceStore, current_local_timestamp,
+        format_saved_at_relative, match_saved_terminal, match_saved_window,
+        normalize_title_for_match,
     },
 };
 
-const HOST_CLASS_NAME: PCWSTR = w!("PinCrop.HostWindow");
+pub const HOST_CLASS_NAME: PCWSTR = w!("PinCrop.HostWindow");
+/// 重复启动新实例时发往既有宿主窗口的唤醒消息（`WPARAM(1)` 打开屏幕拾取器，`WPARAM(0)` 唤出主工作台）。
+pub const WM_APP_ACTIVATE_EXISTING: u32 = WM_APP_DASHBOARD_CMD + 1;
 const TIMER_DASHBOARD_SYNC: usize = 901;
 const DASHBOARD_SYNC_MS: u32 = 600;
 const TIMER_CHROME_SHORTCUT: usize = 902;
@@ -343,6 +349,7 @@ impl App {
             tmp_store.upsert_bookmark(exported_float);
             tmp_store.upsert_workspace(SavedWorkspace {
                 name: "SmokeWS".to_string(),
+                saved_at: None,
                 items: vec![exported_term],
             });
             let json = crate::workspace::serialize_store_json(&tmp_store);
@@ -1151,23 +1158,68 @@ impl App {
         self.sync_dashboard_snapshot(None);
     }
 
-    fn sync_dashboard_snapshot(&mut self, notice: Option<String>) {
+    fn build_active_float_items(&self) -> Vec<ActiveFloatItem> {
         let mut floats: Vec<ActiveFloatItem> = self
             .floats
             .iter()
             .map(|f| {
                 let b = f.borrow();
-                let kind = if b.is_chrome_tab() {
+                let rect = b.content_screen_rect();
+                let width = rect.width().max(1);
+                let height = rect.height().max(1);
+                let chrome_tab_id = b.chrome_tab_id();
+                let kind = if chrome_tab_id.is_some() {
                     ActiveFloatKind::ChromeTab
                 } else if b.bound_hwnd.is_some() {
                     ActiveFloatKind::Window
                 } else {
                     ActiveFloatKind::Monitor
                 };
+                let source_desc = match kind {
+                    ActiveFloatKind::ChromeTab => {
+                        let tab_domain = chrome_tab_id.and_then(|tid| {
+                            self.chrome_tabs
+                                .iter()
+                                .find(|t| t.tab_id == tid)
+                                .map(|t| extract_url_domain(&t.url))
+                                .filter(|d| !d.is_empty())
+                        });
+                        match tab_domain {
+                            Some(d) => format!("Chrome · {d}"),
+                            None => "Chrome · 网页".to_string(),
+                        }
+                    }
+                    ActiveFloatKind::Window => b
+                        .app_info
+                        .as_ref()
+                        .map(|(name, _)| name.clone())
+                        .unwrap_or_else(|| "桌面窗口".to_string()),
+                    ActiveFloatKind::Monitor => "桌面屏幕区域".to_string(),
+                    ActiveFloatKind::Terminal => "终端".to_string(),
+                };
+                let mode_label = match kind {
+                    ActiveFloatKind::ChromeTab => "网页局部刷新",
+                    ActiveFloatKind::Monitor => "屏幕区域",
+                    ActiveFloatKind::Window => {
+                        if !b.crop_uv.is_full() {
+                            "局部裁剪"
+                        } else {
+                            "整窗"
+                        }
+                    }
+                    ActiveFloatKind::Terminal => "终端矢量渲染",
+                };
                 ActiveFloatItem {
                     id: b.id,
                     kind,
                     title: b.title.clone(),
+                    source_desc,
+                    width,
+                    height,
+                    mode_label,
+                    opacity_pct: (b.opacity * 100.0).round().clamp(20.0, 100.0) as u8,
+                    always_on_top: b.always_on_top,
+                    visible: b.visible,
                     interact_enabled: b.interact_enabled,
                     paused: b.paused,
                     click_through: b.click_through,
@@ -1175,15 +1227,32 @@ impl App {
                     show_cursor: b.show_cursor,
                     is_cropped: !b.crop_uv.is_full(),
                     follow_app: b.follow_app,
+                    source_hwnd: b.bound_hwnd.map(|h| h.0 as isize),
+                    source_shell_pid: None,
+                    source_chrome_tab_id: chrome_tab_id,
                 }
             })
             .collect();
         floats.extend(self.terminals.iter().map(|t| {
             let b = t.borrow();
+            let rect = b.content_screen_rect();
+            let width = rect.width().max(1);
+            let height = rect.height().max(1);
+            let source_desc = match b.term_kind {
+                TerminalKind::WindowsTerminal => format!("Windows Terminal · {}", b.shell_name),
+                TerminalKind::StandaloneConsole => format!("控制台 · {}", b.shell_name),
+            };
             ActiveFloatItem {
                 id: b.id,
                 kind: ActiveFloatKind::Terminal,
                 title: b.title.clone(),
+                source_desc,
+                width,
+                height,
+                mode_label: "终端矢量渲染",
+                opacity_pct: (b.opacity * 100.0).round().clamp(20.0, 100.0) as u8,
+                always_on_top: b.always_on_top,
+                visible: b.visible,
                 interact_enabled: b.input_enabled,
                 paused: b.paused,
                 click_through: b.click_through,
@@ -1191,9 +1260,17 @@ impl App {
                 show_cursor: false,
                 is_cropped: b.crop.is_some(),
                 follow_app: false,
+                source_hwnd: None,
+                source_shell_pid: Some(b.shell_pid),
+                source_chrome_tab_id: None,
             }
         }));
         floats.sort_by_key(|f| f.id);
+        floats
+    }
+
+    fn sync_dashboard_snapshot(&mut self, notice: Option<String>) {
+        let floats = self.build_active_float_items();
 
         let has_through = floats.iter().any(|f| f.click_through);
         let chrome_connected = self.chrome_bridge.is_connected();
@@ -1225,10 +1302,14 @@ impl App {
             .workspaces
             .iter()
             .enumerate()
-            .map(|(idx, ws)| SavedWorkspaceItem {
-                index: idx,
-                name: ws.name.clone(),
-                item_count: ws.items.len(),
+            .map(|(idx, ws)| {
+                let (meta, preview_boxes) = build_workspace_preview(ws);
+                SavedWorkspaceItem {
+                    index: idx,
+                    name: ws.name.clone(),
+                    meta,
+                    preview_boxes,
+                }
             })
             .collect();
         let bookmarks: Vec<SavedBookmarkItem> = self
@@ -1236,14 +1317,23 @@ impl App {
             .bookmarks
             .iter()
             .enumerate()
-            .map(|(idx, bm)| SavedBookmarkItem {
-                index: idx,
-                name: bm.name.clone(),
-                kind_label: match bm.source {
-                    SavedSource::Terminal { .. } => "终端",
-                    SavedSource::Window { .. } => "窗口",
-                    SavedSource::Monitor { .. } => "屏幕",
-                },
+            .map(|(idx, bm)| {
+                let kind = match bm.source {
+                    SavedSource::Terminal { .. } => ActiveFloatKind::Terminal,
+                    SavedSource::Window { .. } => ActiveFloatKind::Window,
+                    SavedSource::Monitor { .. } => ActiveFloatKind::Monitor,
+                };
+                SavedBookmarkItem {
+                    index: idx,
+                    name: bm.name.clone(),
+                    kind,
+                    kind_label: kind.label(),
+                    size_label: format!(
+                        "{} × {}",
+                        bm.content_rect.width().max(1),
+                        bm.content_rect.height().max(1)
+                    ),
+                }
             })
             .collect();
 
@@ -1282,12 +1372,18 @@ impl App {
         for f in floats {
             f.id.hash(&mut h);
             f.title.hash(&mut h);
+            f.width.hash(&mut h);
+            f.height.hash(&mut h);
+            f.opacity_pct.hash(&mut h);
+            f.always_on_top.hash(&mut h);
+            f.visible.hash(&mut h);
             f.interact_enabled.hash(&mut h);
             f.paused.hash(&mut h);
             f.click_through.hash(&mut h);
             f.shadow_enabled.hash(&mut h);
             f.show_cursor.hash(&mut h);
             f.is_cropped.hash(&mut h);
+            f.follow_app.hash(&mut h);
         }
         self.store.workspaces.len().hash(&mut h);
         self.store.bookmarks.len().hash(&mut h);
@@ -1305,44 +1401,7 @@ impl App {
             return;
         }
         let chrome_connected = self.chrome_bridge.is_connected();
-        let mut floats = Vec::with_capacity(self.floats.len() + self.terminals.len());
-        for f in &self.floats {
-            let b = f.borrow();
-            floats.push(ActiveFloatItem {
-                id: b.id,
-                kind: if b.is_chrome_tab() {
-                    ActiveFloatKind::ChromeTab
-                } else if b.bound_hwnd.is_some() {
-                    ActiveFloatKind::Window
-                } else {
-                    ActiveFloatKind::Monitor
-                },
-                title: b.title.clone(),
-                interact_enabled: b.interact_enabled,
-                paused: b.paused,
-                click_through: b.click_through,
-                shadow_enabled: b.shadow_enabled,
-                show_cursor: b.show_cursor,
-                is_cropped: !b.crop_uv.is_full(),
-                follow_app: b.follow_app,
-            });
-        }
-        for t in &self.terminals {
-            let b = t.borrow();
-            floats.push(ActiveFloatItem {
-                id: b.id,
-                kind: ActiveFloatKind::Terminal,
-                title: b.title.clone(),
-                interact_enabled: b.input_enabled,
-                paused: b.paused,
-                click_through: b.click_through,
-                shadow_enabled: b.shadow_enabled,
-                show_cursor: false,
-                is_cropped: b.crop.is_some(),
-                follow_app: false,
-            });
-        }
-        floats.sort_by_key(|f| f.id);
+        let floats = self.build_active_float_items();
         let has_through = floats.iter().any(|f| f.click_through);
         let sig = self.compute_dashboard_sig(&floats, chrome_connected, has_through);
         if sig != self.last_sync_sig {
@@ -1433,6 +1492,9 @@ impl App {
             }
             s.windows = windows;
             s.sampling_in_progress = has_async_work;
+            if !has_async_work {
+                s.last_sampled_at = Some(std::time::Instant::now());
+            }
             s.chrome_connected = chrome_connected;
             s.chrome_port = chrome_port;
         });
@@ -1634,6 +1696,65 @@ impl App {
                     }
                     self.sync_dashboard_snapshot(None);
                 }
+                UiCommand::FloatLocate(id) => {
+                    if let Some(f_rc) = self.find_float_by_id(id) {
+                        let (hwnd, topmost) = {
+                            let mut f = f_rc.borrow_mut();
+                            if !f.visible {
+                                f.set_visible(true);
+                            }
+                            (f.hwnd, f.always_on_top)
+                        };
+                        unsafe {
+                            let _ = SetWindowPos(
+                                hwnd,
+                                Some(if topmost { HWND_TOPMOST } else { HWND_TOP }),
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            );
+                        }
+                        self.all_hidden = false;
+                    } else if let Some(t_rc) = self.find_term_by_id(id) {
+                        let (hwnd, topmost) = {
+                            let mut t = t_rc.borrow_mut();
+                            if !t.visible {
+                                t.set_visible(true);
+                            }
+                            (t.hwnd, t.always_on_top)
+                        };
+                        unsafe {
+                            let _ = SetWindowPos(
+                                hwnd,
+                                Some(if topmost { HWND_TOPMOST } else { HWND_TOP }),
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            );
+                        }
+                        self.all_hidden = false;
+                    }
+                    self.sync_dashboard_snapshot(None);
+                }
+                UiCommand::FloatToggleVisible(id) => {
+                    if let Some(f_rc) = self.find_float_by_id(id) {
+                        let mut f = f_rc.borrow_mut();
+                        let next = !f.visible;
+                        f.set_visible(next);
+                    } else if let Some(t_rc) = self.find_term_by_id(id) {
+                        let mut t = t_rc.borrow_mut();
+                        let next = !t.visible;
+                        t.set_visible(next);
+                    }
+                    self.all_hidden = self.has_any_windows()
+                        && self.floats.iter().all(|f| !f.borrow().visible)
+                        && self.terminals.iter().all(|t| !t.borrow().visible);
+                    self.sync_dashboard_snapshot(None);
+                }
                 UiCommand::FloatBookmark(id) => {
                     self.bookmark_by_id(id);
                     self.sync_dashboard_snapshot(Some("已添加到单浮窗收藏".to_string()));
@@ -1658,6 +1779,7 @@ impl App {
                     let count = items.len();
                     self.store.upsert_workspace(SavedWorkspace {
                         name: ws_name.clone(),
+                        saved_at: Some(current_local_timestamp()),
                         items,
                     });
                     if self.store.save_default().is_ok() {
@@ -2031,6 +2153,7 @@ impl App {
                     let mut app = app_rc.borrow_mut();
                     app.store.upsert_workspace(SavedWorkspace {
                         name: ws_name.clone(),
+                        saved_at: Some(current_local_timestamp()),
                         items,
                     });
                     if app.store.save_default().is_ok() {
@@ -2267,6 +2390,14 @@ unsafe extern "system" fn host_wnd_proc(
         }
         WM_APP_DASHBOARD_CMD => {
             app_rc.borrow_mut().handle_dashboard_commands();
+            LRESULT(0)
+        }
+        WM_APP_ACTIVATE_EXISTING => {
+            if wparam.0 != 0 {
+                app_rc.borrow_mut().open_picker();
+            } else {
+                app_rc.borrow().dashboard.show_and_focus_gui();
+            }
             LRESULT(0)
         }
         WM_APP_PICK_DONE => {
@@ -2689,6 +2820,103 @@ fn show_terminal_disambiguate_menu(
     } else {
         TerminalPickChoice::Cancel
     }
+}
+
+/// 根据已保存工作区中各浮窗的真实屏幕坐标计算缩略布局矩形（0..1 归一化）与元信息描述。
+fn build_workspace_preview(ws: &SavedWorkspace) -> (String, Vec<WorkspacePreviewBox>) {
+    let count = ws.items.len();
+    if count == 0 {
+        return ("0 个浮窗".to_string(), Vec::new());
+    }
+
+    let mut mon_rects: Vec<(isize, RectI, bool)> = Vec::new();
+    for item in &ws.items {
+        let cx = (item.content_rect.left + item.content_rect.right) / 2;
+        let cy = (item.content_rect.top + item.content_rect.bottom) / 2;
+        let hmon = unsafe { MonitorFromPoint(POINT { x: cx, y: cy }, MONITOR_DEFAULTTONEAREST) };
+        let key = hmon.0 as isize;
+        if mon_rects.iter().any(|(k, _, _)| *k == key) {
+            continue;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoW(hmon, &mut info) }.as_bool() {
+            let r = info.rcMonitor;
+            let is_primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+            mon_rects.push((key, RectI::new(r.left, r.top, r.right, r.bottom), is_primary));
+        }
+    }
+
+    let screen_label = match mon_rects.len() {
+        0 => "主屏",
+        1 => {
+            if mon_rects[0].2 {
+                "主屏"
+            } else {
+                "副屏"
+            }
+        }
+        _ => "多屏",
+    };
+
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = if !mon_rects.is_empty() {
+        let mut l = i32::MAX;
+        let mut t = i32::MAX;
+        let mut r = i32::MIN;
+        let mut b = i32::MIN;
+        for (_, mr, _) in &mon_rects {
+            l = l.min(mr.left);
+            t = t.min(mr.top);
+            r = r.max(mr.right);
+            b = b.max(mr.bottom);
+        }
+        (l, t, r, b)
+    } else {
+        (0, 0, 1920, 1080)
+    };
+
+    for item in &ws.items {
+        min_x = min_x.min(item.content_rect.left);
+        min_y = min_y.min(item.content_rect.top);
+        max_x = max_x.max(item.content_rect.right);
+        max_y = max_y.max(item.content_rect.bottom);
+    }
+
+    let span_w = (max_x - min_x).max(1) as f32;
+    let span_h = (max_y - min_y).max(1) as f32;
+
+    let boxes = ws
+        .items
+        .iter()
+        .map(|item| {
+            let kind = match item.source {
+                SavedSource::Terminal { .. } => ActiveFloatKind::Terminal,
+                SavedSource::Window { .. } => ActiveFloatKind::Window,
+                SavedSource::Monitor { .. } => ActiveFloatKind::Monitor,
+            };
+            let raw_x = ((item.content_rect.left - min_x) as f32 / span_w).clamp(0.02, 0.90);
+            let raw_y = ((item.content_rect.top - min_y) as f32 / span_h).clamp(0.04, 0.86);
+            let raw_w = (item.content_rect.width().max(1) as f32 / span_w).clamp(0.10, 0.96 - raw_x);
+            let raw_h =
+                (item.content_rect.height().max(1) as f32 / span_h).clamp(0.14, 0.94 - raw_y);
+            WorkspacePreviewBox {
+                x: raw_x,
+                y: raw_y,
+                w: raw_w,
+                h: raw_h,
+                kind,
+            }
+        })
+        .collect();
+
+    let mut meta = format!("{count} 个浮窗 · {screen_label}");
+    if let Some(ts) = ws.saved_at.as_deref().filter(|s| !s.trim().is_empty()) {
+        meta.push_str(" · ");
+        meta.push_str(&format_saved_at_relative(ts));
+    }
+    (meta, boxes)
 }
 
 #[cfg(test)]

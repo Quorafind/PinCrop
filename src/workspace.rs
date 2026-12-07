@@ -60,7 +60,83 @@ pub struct SavedItem {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SavedWorkspace {
     pub name: String,
+    pub saved_at: Option<String>,
     pub items: Vec<SavedItem>,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct WinSystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    milliseconds: u16,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetLocalTime(lp_system_time: *mut WinSystemTime);
+}
+
+fn local_ymd_hm() -> (i32, u32, u32, u32, u32) {
+    let mut st = WinSystemTime::default();
+    unsafe {
+        GetLocalTime(&mut st);
+    }
+    (
+        st.year as i32,
+        st.month as u32,
+        st.day as u32,
+        st.hour as u32,
+        st.minute as u32,
+    )
+}
+
+/// 返回本地当前时间字符串（格式 `YYYY-MM-DD HH:MM`），用于记录工作区保存时刻。
+pub fn current_local_timestamp() -> String {
+    let (y, m, d, h, min) = local_ymd_hm();
+    format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02}")
+}
+
+fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = y as i64 - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m_adj = if m > 2 { m - 3 } else { m + 9 } as u64;
+    let doy = (153 * m_adj + 2) / 5 + (d as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// 将 `YYYY-MM-DD HH:MM` 格式化为简洁相对中文时间（今天 / 昨天 / M月D日）。
+pub fn format_saved_at_relative(saved_at: &str) -> String {
+    let (date_part, time_part) = match saved_at.trim().split_once(' ') {
+        Some((d, t)) => (d, t),
+        None => return saved_at.trim().to_string(),
+    };
+    let mut parts = date_part.split('-');
+    let (Some(ys), Some(ms), Some(ds)) = (parts.next(), parts.next(), parts.next()) else {
+        return saved_at.trim().to_string();
+    };
+    let (Ok(y), Ok(m), Ok(d)) = (ys.parse::<i32>(), ms.parse::<u32>(), ds.parse::<u32>()) else {
+        return saved_at.trim().to_string();
+    };
+    let (ny, nm, nd, _, _) = local_ymd_hm();
+    let diff = days_from_civil(ny, nm, nd) - days_from_civil(y, m, d);
+    let hm: String = time_part.chars().take(5).collect();
+    if diff == 0 {
+        format!("今天 {hm}")
+    } else if diff == 1 {
+        format!("昨天 {hm}")
+    } else if y == ny {
+        format!("{m}月{d}日")
+    } else {
+        format!("{y}年{m}月{d}日")
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -560,6 +636,10 @@ pub fn serialize_store_json(store: &WorkspaceStore) -> String {
     for (wi, ws) in store.workspaces.iter().enumerate() {
         out.push_str("    {\n      \"name\": ");
         escape_json_str(&ws.name, &mut out);
+        if let Some(ts) = &ws.saved_at {
+            out.push_str(",\n      \"saved_at\": ");
+            escape_json_str(ts, &mut out);
+        }
         out.push_str(",\n      \"items\": [\n");
         for (ii, item) in ws.items.iter().enumerate() {
             serialize_item(item, 4, &mut out);
@@ -935,8 +1015,13 @@ pub fn parse_store_json(raw: &str) -> Option<WorkspaceStore> {
                     }
                 }
             }
+            let saved_at = wv
+                .get("saved_at")
+                .and_then(JsonVal::as_str)
+                .map(|s| s.to_string());
             store.workspaces.push(SavedWorkspace {
                 name: name.to_string(),
+                saved_at,
                 items,
             });
         }
@@ -1002,6 +1087,7 @@ mod tests {
         });
         store.upsert_workspace(SavedWorkspace {
             name: "核心研发工作区".to_string(),
+            saved_at: Some("2026-12-06 23:10".to_string()),
             items: vec![SavedItem {
                 name: "verve-wpt".to_string(),
                 content_rect: RectI::new(1200, 500, 1880, 960),

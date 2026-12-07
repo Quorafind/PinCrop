@@ -6,6 +6,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    time::Instant,
 };
 
 use cpui::{Bitmap, Waker};
@@ -53,6 +54,13 @@ pub struct ActiveFloatItem {
     pub id: usize,
     pub kind: ActiveFloatKind,
     pub title: String,
+    pub source_desc: String,
+    pub width: i32,
+    pub height: i32,
+    pub mode_label: &'static str,
+    pub opacity_pct: u8,
+    pub always_on_top: bool,
+    pub visible: bool,
     pub interact_enabled: bool,
     pub paused: bool,
     pub click_through: bool,
@@ -60,6 +68,9 @@ pub struct ActiveFloatItem {
     pub show_cursor: bool,
     pub is_cropped: bool,
     pub follow_app: bool,
+    pub source_hwnd: Option<isize>,
+    pub source_shell_pid: Option<u32>,
+    pub source_chrome_tab_id: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -116,18 +127,31 @@ pub fn extract_url_domain(url: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorkspacePreviewBox {
+    /// 相对工作区所在显示器边界的归一化位置与尺寸（0.0 ~ 1.0）。
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub kind: ActiveFloatKind,
+}
+
 #[derive(Debug, Clone)]
 pub struct SavedWorkspaceItem {
     pub index: usize,
     pub name: String,
-    pub item_count: usize,
+    pub meta: String,
+    pub preview_boxes: Vec<WorkspacePreviewBox>,
 }
 
 #[derive(Debug, Clone)]
 pub struct SavedBookmarkItem {
     pub index: usize,
     pub name: String,
+    pub kind: ActiveFloatKind,
     pub kind_label: &'static str,
+    pub size_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +187,7 @@ pub struct DashboardSnapshot {
     pub windows: Vec<TargetWindowItem>,
     pub window_previews: HashMap<isize, WindowPreviewState>,
     pub sampling_in_progress: bool,
+    pub last_sampled_at: Option<Instant>,
     pub workspaces: Vec<SavedWorkspaceItem>,
     pub bookmarks: Vec<SavedBookmarkItem>,
     pub hotkeys: HotkeyConfig,
@@ -186,6 +211,7 @@ impl Default for DashboardSnapshot {
             windows: Vec::new(),
             window_previews: HashMap::new(),
             sampling_in_progress: false,
+            last_sampled_at: None,
             workspaces: Vec::new(),
             bookmarks: Vec::new(),
             hotkeys: HotkeyConfig::default(),
@@ -231,6 +257,7 @@ pub enum UiCommand {
     },
     ToggleAllVisibility,
     EscapeClickThrough,
+    #[allow(dead_code)]
     CloseAllFloats,
     FloatToggleInteract(usize),
     FloatTogglePause(usize),
@@ -238,6 +265,8 @@ pub enum UiCommand {
     FloatToggleShadow(usize),
     FloatToggleCursor(usize),
     FloatResetCrop(usize),
+    FloatLocate(usize),
+    FloatToggleVisible(usize),
     FloatBookmark(usize),
     FloatClose(usize),
     SaveWorkspace(String),
@@ -422,6 +451,7 @@ impl DashboardBridge {
             }
             if finished {
                 guard.sampling_in_progress = false;
+                guard.last_sampled_at = Some(Instant::now());
             }
         }
         self.wake_gui();
@@ -507,6 +537,13 @@ mod tests {
                 id: 1,
                 kind: ActiveFloatKind::Terminal,
                 title: "pwsh".to_string(),
+                source_desc: "Windows Terminal · pwsh".to_string(),
+                width: 880,
+                height: 420,
+                mode_label: "终端矢量渲染",
+                opacity_pct: 92,
+                always_on_top: true,
+                visible: true,
                 interact_enabled: true,
                 paused: false,
                 click_through: false,
@@ -514,6 +551,9 @@ mod tests {
                 show_cursor: false,
                 is_cropped: false,
                 follow_app: false,
+                source_hwnd: None,
+                source_shell_pid: Some(4321),
+                source_chrome_tab_id: None,
             });
         });
         let snap = bridge.read_snapshot();

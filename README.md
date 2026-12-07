@@ -41,7 +41,7 @@
 ## 界面与用例展示
 
 ### 1. CPUI 极简桌面工作台 · 新建捕获与实时预览
-启动即展示一体化暗色管理面板（关窗自动缩回系统托盘），异步采样全部运行中窗口 16:9 缩略图，并实时预览每个 Windows Terminal 会话的最近 3 行输出，点击缩略图即可创建浮窗：
+启动即展示暖纸浅色一体化管理面板（关窗自动缩回系统托盘，重复启动自动唤出主窗口），顶部集成 `Ctrl + K` 全局搜索与 Chrome 扩展状态胶囊，异步采样全部运行中窗口缩略图并实时预览每个 Windows Terminal 会话输出，点击缩略图即可创建浮窗：
 
 ![PinCrop 新建捕获工作台](docs/images/dashboard-capture.png)
 
@@ -61,7 +61,7 @@
 
 | 能力模块 | 核心亮点 |
 | --- | --- |
-| **CPUI 纯色管理工作台** | 基于 [CPUI](https://github.com/DEEIX-AI/cpui) 纯 CPU 渲染，一体化暗色 Win32 标题栏；活跃浮窗支持真实裁剪画面实时预览；侧栏顶部一键屏幕拾取，右上角设置弹窗集成快捷键录制、零依赖检测更新与关于信息 |
+| **CPUI 暖纸管理工作台** | 基于 [CPUI](https://github.com/DEEIX-AI/cpui) 纯 CPU 渲染，暖纸浅色一体化 Win32 标题栏集成 `Ctrl + K` 全局搜索与 Chrome 扩展状态胶囊；「新建捕获」统一 16:10 卡片网格，「活跃浮窗」表格支持实时裁剪预览、单窗定位与隐藏，「工作区与收藏」自带 16:8 真实屏幕布局缩略示意图，760×640 双栏设置弹窗集成快捷键录制、浮窗手势、检测更新与关于信息 |
 | **AI / Terminal 专属跟踪** | 枚举全部 Windows Terminal 标签页/分屏与独立控制台；**后台/最小化持续流式矢量刷新**；支持行列网格吸附局部裁剪（底部自动跟随最新输出）、2000 行增量回滚历史、字符级划选复制、`Ctrl + 单击` 打开链接、原生中文 IME 跟随光标原地输入（自动适配普通控制台与 Claude Code / TUI VT Raw 模式） |
 | **Chrome 网页后台局部投送** | 配套 Manifest V3 扩展（`chrome-extension/`），本机回环 `127.0.0.1:43827` 通信；支持 `Alt + Shift + P` 自由框选局部区域或 `Shift + 单击` 锁定 DOM 元素自动追踪；**切走标签页后台持续刷新**；双击浮窗不切标签即可滚动、点击、划选复制与输入中文 |
 | **WGC 零拷贝多窗画中画** | 支持**同一源窗口多次不同局部裁剪并发悬浮**、按程序创建（默认「跟随程序活跃窗口」热切换）或 `Ctrl + Alt + N` 多屏拾取器框选屏幕/窗口相对区域；DirectComposition 硬件预乘 Alpha 圆角、双层柔和阴影、八方向缩放悬停边角发亮 |
@@ -77,7 +77,7 @@ PinCrop 采用 **「主线程纯 CPU 工作台 + 专用 STA 核心采集渲染�
 ```mermaid
 flowchart TB
     subgraph MainThread["主线程 · 桌面管理工作台（CPUI 纯 CPU 渲染）"]
-        UI["DashboardApp (src/dashboard/ui.rs)\n一体化暗色 Win32 标题栏 · 4 页工作台 · 异步缩略图网格"]
+        UI["DashboardApp (src/dashboard/ui.rs)\n一体化暖纸浅色 Win32 标题栏 · Ctrl+K 全局搜索 · 3 页工作台与双栏设置弹窗"]
     end
 
     Bridge["DashboardBridge (src/dashboard/bridge.rs)\nMutex<DashboardSnapshot> + VecDeque<UiCommand> + Waker / WM_APP"]
@@ -149,7 +149,7 @@ PinCrop/
 │   ├── chrome/mod.rs            # 纯 std RFC 6455 本地 WebSocket 服务与标签页状态同步
 │   ├── dashboard/
 │   │   ├── bridge.rs            # CPUI 主线程与核心 STA 线程双向快照/命令桥接
-│   │   └── ui.rs                # 基于 CPUI 的极简暗色工作台与自定义 Win32 一体化标题栏
+│   │   └── ui.rs                # 基于 CPUI 的暖纸浅色极简工作台与自定义 Win32 一体化标题栏
 │   ├── graphics/
 │   │   ├── device.rs            # 共享 D3D11 / DXGI / WinRT D3D / DComp / D2D / DWrite 上下文
 │   │   ├── renderer.rs          # 单浮窗渲染器：HLSL 管线 + Direct2D 5 键悬浮胶囊 HUD
@@ -178,10 +178,10 @@ PinCrop/
 
 ### 方式一：直接下载 Release 绿色包（推荐）
 
-1. 前往本仓库 **[Releases 页面](https://github.com/Quorafind/PinCrop/releases/latest)** 下载最新压缩包：`PinCrop-v0.3.0-windows-x64.zip`。
+1. 前往本仓库 **[Releases 页面](https://github.com/Quorafind/PinCrop/releases/latest)** 下载最新压缩包：`PinCrop-v0.4.0-windows-x64.zip`。
 2. 解压至任意文件夹，直接双击 **`pincrop.exe`** 即可运行（无需安装任何运行库，支持 Windows 10 1903+ / Windows 11 x64）。
 3. **（可选）启用 Chrome 网页后台局部投送**：
-   - 点击 PinCrop 顶部标题栏右上角的 **🌐 浏览器图标**（或托盘菜单 →「打开 Chrome 扩展目录」），自动定位压缩包自带的 `chrome-extension/` 文件夹（也可在 Release 页面按需单独下载 `PinCrop-chrome-extension-v0.3.0.zip`）；
+   - 点击 PinCrop 顶部标题栏右上角的 **「Chrome 扩展」状态胶囊**（或托盘菜单 →「打开 Chrome 扩展目录」），自动定位压缩包自带的 `chrome-extension/` 文件夹（也可在 Release 页面按需单独下载 `PinCrop-chrome-extension-v0.4.0.zip`）；
    - 在 Chrome / Edge 地址栏打开 `chrome://extensions`，右上角开启 **「开发者模式」** → 点击 **「加载已解压的扩展程序」** → 选择该 `chrome-extension` 文件夹即可自动连上 PinCrop（标题栏地球图标亮起翠绿）。
 
 ### 方式二：从源码编译

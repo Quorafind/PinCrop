@@ -426,6 +426,8 @@ impl Drop for ChromeBridge {
 }
 
 fn handle_client(mut stream: TcpStream, shared: Arc<SharedBridge>, stop: Arc<AtomicBool>) {
+    // Windows Winsock 下 accept() 会继承 listener 的非阻塞标志，必须恢复阻塞模式才能使 read_timeout 生效、杜绝空转吃满 CPU
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));

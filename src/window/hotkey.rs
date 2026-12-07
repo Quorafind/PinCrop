@@ -61,10 +61,10 @@ impl HotkeyAction {
 
     pub const fn description(self) -> &'static str {
         match self {
-            Self::NewFloat => "打开全屏拾取器新建浮窗（单击选程序 / 拖拽框选 / Alt+拖拽窗口局部）",
-            Self::SmartCrop => "自动识别当前前台程序并切换最适配方案裁剪（终端矢量 / 网页扩展 / 窗口局部）",
+            Self::NewFloat => "全屏框选新建浮窗：单击选程序，拖拽框选区域",
+            Self::SmartCrop => "识别前台程序并套用适配方案（终端矢量 / 网页局部 / 窗口裁剪）",
             Self::ToggleAll => "一键隐藏或恢复显示全部活跃浮窗",
-            Self::EscapeThrough => "一键解除所有穿透浮窗，再次按下可恢复穿透状态",
+            Self::EscapeThrough => "解除所有穿透浮窗，再次按下可恢复穿透状态",
         }
     }
 }

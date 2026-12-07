@@ -41,8 +41,8 @@ use windows::{
                 GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IDC_CROSS, LoadCursorW,
                 PostMessageW,
                 RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-                SM_YVIRTUALSCREEN, SW_SHOW, SetForegroundWindow, SetWindowDisplayAffinity,
-                SetWindowLongPtrW, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_KEYDOWN,
+                SM_YVIRTUALSCREEN, SW_SHOW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow,
+                WM_APP, WM_KEYDOWN,
                 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_RBUTTONUP,
                 WM_SYSKEYDOWN, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
                 WS_EX_TOPMOST, WS_POPUP,
@@ -143,10 +143,6 @@ impl PickerOverlay {
                 None,
             )?
         };
-
-        unsafe {
-            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-        }
 
         // 以操作系统实际分配的窗口物理矩形为准，避免多屏负坐标下原点偏移导致选框错位
         let mut actual_rc = windows::Win32::Foundation::RECT {

@@ -61,7 +61,8 @@ use windows::{
                 SendMessageW, SetCaretPos, SetCursor, SetForegroundWindow, SetTimer,
                 SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
                 TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
-                WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_DPICHANGED,
+                WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CAPTURECHANGED, WM_CHAR,
+                WM_DPICHANGED,
                 WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_IME_COMPOSITION, WM_IME_STARTCOMPOSITION,
                 WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
                 WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN,
@@ -449,10 +450,6 @@ impl TerminalWindow {
             )?
         };
 
-        unsafe {
-            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-        }
-
         let dpi = dpi_scale_for_hwnd(hwnd);
         let shadow_enabled = true;
         let pad = shadow_pad_for(shadow_enabled, dpi);
@@ -675,6 +672,18 @@ impl TerminalWindow {
         }
         if show {
             self.render_now();
+        }
+    }
+
+    /// 切换是否对系统截屏 / 录屏 / 远控隐藏本终端浮窗（`WDA_EXCLUDEFROMCAPTURE` vs `WDA_NONE`）。
+    pub fn set_exclude_from_capture(&self, exclude: bool) {
+        let affinity = if exclude {
+            WDA_EXCLUDEFROMCAPTURE
+        } else {
+            WDA_NONE
+        };
+        unsafe {
+            let _ = SetWindowDisplayAffinity(self.hwnd, affinity);
         }
     }
 

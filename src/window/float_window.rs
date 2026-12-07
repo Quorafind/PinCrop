@@ -45,7 +45,8 @@ use windows::{
                 SendMessageW, SetCaretPos, SetCursor, SetForegroundWindow, SetTimer,
                 SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
                 TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
-                WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_DPICHANGED,
+                WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CAPTURECHANGED, WM_CHAR,
+                WM_DPICHANGED,
                 WM_EXITSIZEMOVE, WM_IME_COMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP,
                 WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
                 WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST,
@@ -226,11 +227,6 @@ impl FloatWindow {
                 None,
             )?
         };
-
-        // 防止整屏采集时浮窗把自己拍进去形成无限镜面递归
-        unsafe {
-            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-        }
 
         let capture = match WgcCapture::start(&gfx, spec.target, hwnd, spec.show_cursor) {
             Ok(c) => c,
@@ -429,9 +425,6 @@ impl FloatWindow {
                 None,
             )?
         };
-        unsafe {
-            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-        }
 
         let tex_size = (initial_size.0.max(120), initial_size.1.max(90));
         let tab_cap = ChromeTabCapture::start(Rc::clone(&gfx), bridge, tab_id, hwnd);
@@ -822,6 +815,18 @@ impl FloatWindow {
         }
         if show {
             self.render_now();
+        }
+    }
+
+    /// 切换是否对系统截屏 / 录屏 / 远控隐藏本浮窗（`WDA_EXCLUDEFROMCAPTURE` vs `WDA_NONE`）。
+    pub fn set_exclude_from_capture(&self, exclude: bool) {
+        let affinity = if exclude {
+            WDA_EXCLUDEFROMCAPTURE
+        } else {
+            WDA_NONE
+        };
+        unsafe {
+            let _ = SetWindowDisplayAffinity(self.hwnd, affinity);
         }
     }
 

@@ -598,6 +598,9 @@ impl App {
 
         match FloatWindow::create(Rc::clone(&self.gfx), self.host_hwnd, spec) {
             Ok(win) => {
+                if self.store.hide_from_capture {
+                    win.borrow().set_exclude_from_capture(true);
+                }
                 self.floats.push(Rc::clone(&win));
                 Some(win)
             }
@@ -635,6 +638,9 @@ impl App {
             anchor_rect,
         ) {
             Ok(win) => {
+                if self.store.hide_from_capture {
+                    win.borrow().set_exclude_from_capture(true);
+                }
                 self.terminals.push(Rc::clone(&win));
                 Some(win)
             }
@@ -1117,7 +1123,12 @@ impl App {
                         url,
                         (width, height),
                     ) {
-                        Ok(f) => self.floats.push(f),
+                        Ok(f) => {
+                            if self.store.hide_from_capture {
+                                f.borrow().set_exclude_from_capture(true);
+                            }
+                            self.floats.push(f);
+                        }
                         Err(e) => eprintln!("[PinCrop] 创建 Chrome 网页浮窗失败: {e:?}"),
                     }
                 }
@@ -1340,6 +1351,7 @@ impl App {
         self.last_sync_sig = self.compute_dashboard_sig(&floats, chrome_connected, has_through);
         let hotkeys_cfg = self.store.hotkeys;
         let hotkey_ok = self.hotkey_ok;
+        let hide_from_capture = self.store.hide_from_capture;
 
         self.dashboard.update_snapshot(|s| {
             s.floats = floats;
@@ -1352,6 +1364,7 @@ impl App {
             s.bookmarks = bookmarks;
             s.hotkeys = hotkeys_cfg;
             s.hotkey_ok = hotkey_ok;
+            s.hide_from_capture = hide_from_capture;
             if let Some(msg) = notice {
                 s.status_notice = Some(msg);
             }
@@ -1817,6 +1830,17 @@ impl App {
                 }
                 UiCommand::ResetHotkeys => {
                     self.reset_hotkeys_to_default();
+                }
+                UiCommand::SetHideFromCapture(enabled) => {
+                    self.store.hide_from_capture = enabled;
+                    for f in &self.floats {
+                        f.borrow().set_exclude_from_capture(enabled);
+                    }
+                    for t in &self.terminals {
+                        t.borrow().set_exclude_from_capture(enabled);
+                    }
+                    let _ = self.store.save_default();
+                    self.sync_dashboard_snapshot(None);
                 }
                 UiCommand::CheckForUpdates => {
                     self.trigger_update_check();

@@ -144,6 +144,8 @@ pub struct WorkspaceStore {
     pub bookmarks: Vec<SavedItem>,
     pub workspaces: Vec<SavedWorkspace>,
     pub hotkeys: HotkeyConfig,
+    /// 是否对浮窗启用 `WDA_EXCLUDEFROMCAPTURE`（截屏/录屏/远控时隐藏浮窗，默认关闭以保证远控可见）。
+    pub hide_from_capture: bool,
 }
 
 impl WorkspaceStore {
@@ -662,7 +664,9 @@ pub fn serialize_store_json(store: &WorkspaceStore) -> String {
     escape_json_str(&store.hotkeys.toggle_all.format_display(), &mut out);
     out.push_str(",\n    \"escape_through\": ");
     escape_json_str(&store.hotkeys.escape_through.format_display(), &mut out);
-    out.push_str("\n  }\n}\n");
+    out.push_str("\n  },\n  \"hide_from_capture\": ");
+    out.push_str(if store.hide_from_capture { "true" } else { "false" });
+    out.push_str("\n}\n");
     out
 }
 
@@ -1056,6 +1060,10 @@ pub fn parse_store_json(raw: &str) -> Option<WorkspaceStore> {
             store.hotkeys.escape_through = b;
         }
     }
+    store.hide_from_capture = root
+        .get("hide_from_capture")
+        .and_then(JsonVal::as_bool)
+        .unwrap_or(false);
     Some(store)
 }
 
@@ -1116,16 +1124,19 @@ mod tests {
 
         store.hotkeys.new_float = HotkeyBinding::parse("Ctrl+Shift+Q").unwrap();
         store.hotkeys.smart_crop = HotkeyBinding::parse("Ctrl+Alt+X").unwrap();
+        store.hide_from_capture = true;
         let raw = serialize_store_json(&store);
         let parsed = parse_store_json(&raw).expect("parse roundtrip");
         assert_eq!(parsed.hotkeys.new_float, HotkeyBinding::parse("Ctrl+Shift+Q").unwrap());
         assert_eq!(parsed.hotkeys.smart_crop, HotkeyBinding::parse("Ctrl+Alt+X").unwrap());
         assert_eq!(parsed.hotkeys.toggle_all, HotkeyConfig::default().toggle_all);
+        assert!(parsed.hide_from_capture);
 
-        // 旧版配置缺失 smart_crop 字段时应安全回退默认 Ctrl+Alt+C
+        // 旧版配置缺失 smart_crop 与 hide_from_capture 字段时应安全回退默认值
         let legacy_json = r#"{"version":1,"bookmarks":[],"workspaces":[],"hotkeys":{"new_float":"Ctrl+Alt+N","toggle_all":"Ctrl+Alt+H","escape_through":"Ctrl+Alt+T"}}"#;
         let legacy_parsed = parse_store_json(legacy_json).expect("parse legacy");
         assert_eq!(legacy_parsed.hotkeys.smart_crop, HotkeyConfig::default().smart_crop);
+        assert!(!legacy_parsed.hide_from_capture);
         assert_eq!(parsed.bookmarks.len(), 1);
         assert_eq!(parsed.bookmarks[0].name, "前端调试 \"Chrome\"");
         assert_eq!(parsed.bookmarks[0].content_rect, RectI::new(-1800, 100, -1200, 500));

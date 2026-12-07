@@ -66,7 +66,7 @@
 | **Chrome 网页后台局部投送** | 配套 Manifest V3 扩展（`chrome-extension/`），本机回环 `127.0.0.1:43827` 通信；支持 `Alt + Shift + P` 自由框选局部区域或 `Shift + 单击` 锁定 DOM 元素自动追踪；**切走标签页后台持续刷新**；双击浮窗不切标签即可滚动、点击、划选复制与输入中文 |
 | **WGC 零拷贝多窗画中画** | 支持**同一源窗口多次不同局部裁剪并发悬浮**、按程序创建（默认「跟随程序活跃窗口」热切换）或 `Ctrl + Alt + N` 多屏拾取器框选屏幕/窗口相对区域；DirectComposition 硬件预乘 Alpha 圆角、双层柔和阴影、八方向缩放悬停边角发亮 |
 | **反向键鼠双模交互** | 双击普通浮窗即可原地操作源窗口（经 DPI 与裁剪区精确逆映射）；提供 **后台静默（`PostMessageW`，不抢焦点、不闪烁）** 与 **前台兼容（`SendInput`，自动归位光标与防递归穿透）** 双模式自由切换 |
-| **工作区与防打扰设计** | 默认置顶且不抢夺焦点（`WS_EX_NOACTIVATE`）、支持跨虚拟桌面、点击穿透 + `Ctrl + Alt + T` 一键逃生恢复、自动设置 `WDA_EXCLUDEFROMCAPTURE` 防止整屏采集无限套娃 |
+| **工作区与防打扰设计** | 默认置顶且不抢夺焦点（`WS_EX_NOACTIVATE`）、支持跨虚拟桌面、点击穿透 + `Ctrl + Alt + T` 一键逃生恢复；默认在远控/录屏中完整可见，并可在「设置 → 常规」按需实时开启 `WDA_EXCLUDEFROMCAPTURE` 防截屏隐私保护 |
 
 ---
 
@@ -111,7 +111,7 @@ flowchart TB
         subgraph GPU["共享 GPU 渲染与合成层 (src/graphics/)"]
             Dev["GraphicsDevice (device.rs)\nD3D11 + DXGI + DComp + D2D + DWrite"]
             Ren["FloatRenderer (renderer.rs + shader.hlsl)\nUV 裁剪 · 抗锯齿圆角 · 双层阴影 · 5键胶囊 HUD"]
-            DComp["DirectComposition + Flip-Sequential SwapChain\nWS_EX_NOREDIRECTIONBITMAP + WDA_EXCLUDEFROMCAPTURE"]
+            DComp["DirectComposition + Flip-Sequential SwapChain\nWS_EX_NOREDIRECTIONBITMAP · 可选 WDA_EXCLUDEFROMCAPTURE"]
             FW --> Ren
             TW --> Ren
             Dev --> Ren --> DComp
@@ -131,7 +131,7 @@ flowchart TB
 3. **Chrome 扩展桥接的零依赖安全设计**
    - `src/chrome/mod.rs` 使用纯 Rust `std::net::TcpListener` 手写完整的 RFC 6455 WebSocket 握手与分帧，仅绑定本机回环 `127.0.0.1:43827` 并严格校验 `Origin: chrome-extension://`，防止任意网页跨站连接；扩展侧在 `offscreen.js` 中使用 `tabCapture` 截取目标标签页局部或整页帧，以自定义魔数 `PCFR` 二进制帧高速推送至 PinCrop 上传 D3D11 纹理，并在交互态将滚轮/点击/划选/中文输入回传至原标签页 DOM。
 4. **防重入与防递归细节**
-   - 所有浮窗均启用 `WDA_EXCLUDEFROMCAPTURE`，捕获整屏时自动剔除 PinCrop 自身浮窗，杜绝画中画“无限镜像套娃”；
+   - 默认采用 `WDA_NONE` 确保远控/串流/录屏下完整看到浮窗与拾取器，同时可在「设置 → 常规」一键开关 `WDA_EXCLUDEFROMCAPTURE`（即时作用于全部浮窗），满足投屏隐私保护或整屏防套娃需求；
    - `SendInput` 注入的键鼠事件携带哨兵标记 `PINCROP_INJECT_TAG`，并短时穿透浮窗再还原光标，避免重叠场景下的输入自触发死循环。
 
 ### 源码目录结构
@@ -178,10 +178,10 @@ PinCrop/
 
 ### 方式一：直接下载 Release 绿色包（推荐）
 
-1. 前往本仓库 **[Releases 页面](https://github.com/Quorafind/PinCrop/releases/latest)** 下载最新压缩包：`PinCrop-v0.4.0-windows-x64.zip`。
+1. 前往本仓库 **[Releases 页面](https://github.com/Quorafind/PinCrop/releases/latest)** 下载最新压缩包：`PinCrop-v0.4.1-windows-x64.zip`。
 2. 解压至任意文件夹，直接双击 **`pincrop.exe`** 即可运行（无需安装任何运行库，支持 Windows 10 1903+ / Windows 11 x64）。
 3. **（可选）启用 Chrome 网页后台局部投送**：
-   - 点击 PinCrop 顶部标题栏右上角的 **「Chrome 扩展」状态胶囊**（或托盘菜单 →「打开 Chrome 扩展目录」），自动定位压缩包自带的 `chrome-extension/` 文件夹（也可在 Release 页面按需单独下载 `PinCrop-chrome-extension-v0.4.0.zip`）；
+   - 点击 PinCrop 顶部标题栏右上角的 **「Chrome 扩展」状态胶囊**（或托盘菜单 →「打开 Chrome 扩展目录」），自动定位压缩包自带的 `chrome-extension/` 文件夹（也可在 Release 页面按需单独下载 `PinCrop-chrome-extension-v0.4.1.zip`）；
    - 在 Chrome / Edge 地址栏打开 `chrome://extensions`，右上角开启 **「开发者模式」** → 点击 **「加载已解压的扩展程序」** → 选择该 `chrome-extension` 文件夹即可自动连上 PinCrop（标题栏地球图标亮起翠绿）。
 
 ### 方式二：从源码编译

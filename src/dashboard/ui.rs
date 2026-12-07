@@ -395,6 +395,7 @@ enum NavPage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
+    General,
     Shortcuts,
     Gestures,
     Updates,
@@ -404,6 +405,7 @@ enum SettingsTab {
 impl SettingsTab {
     fn title(self) -> &'static str {
         match self {
+            Self::General => "常规",
             Self::Shortcuts => "快捷键",
             Self::Gestures => "浮窗手势",
             Self::Updates => "检测更新",
@@ -462,8 +464,8 @@ impl DashboardApp {
             prev_page: NavPage::Capture,
             settings_open: false,
             settings_was_open: false,
-            settings_tab: SettingsTab::Shortcuts,
-            prev_settings_tab: SettingsTab::Shortcuts,
+            settings_tab: SettingsTab::General,
+            prev_settings_tab: SettingsTab::General,
             save_ws_open: false,
             capture_filter: CaptureFilter::All,
             show_all_chrome_tabs: false,
@@ -2656,6 +2658,7 @@ impl DashboardApp {
                                 });
 
                                 for (tab, label) in [
+                                    (SettingsTab::General, "常规"),
                                     (SettingsTab::Shortcuts, "快捷键"),
                                     (SettingsTab::Gestures, "浮窗手势"),
                                     (SettingsTab::Updates, "检测更新"),
@@ -2761,6 +2764,9 @@ impl DashboardApp {
                                     .pb(20)
                                     .gap(14)
                                     .children(|ui| match self.settings_tab {
+                                        SettingsTab::General => {
+                                            self.render_settings_general_tab(ui, snap);
+                                        }
                                         SettingsTab::Shortcuts => {
                                             self.render_settings_shortcuts_tab(ui, snap);
                                         }
@@ -2783,6 +2789,64 @@ impl DashboardApp {
             self.close_settings();
             self.settings_was_open = false;
         }
+    }
+
+    fn render_settings_general_tab(&self, ui: &mut Ui<'_>, snap: &DashboardSnapshot) {
+        ui.row().px(4).children(|ui| {
+            ui.text("隐私与屏幕采集")
+                .text_size(12.0)
+                .text_color(TEXT_SUBTLE);
+        });
+
+        ui.column()
+            .w_fill()
+            .p(16)
+            .gap(12)
+            .bg(BG_SURFACE)
+            .border(1, BORDER_BASE)
+            .rounded(10)
+            .children(|ui| {
+                ui.row()
+                    .w_fill()
+                    .gap(16)
+                    .items_center()
+                    .justify_between()
+                    .children(|ui| {
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            ui.text("截屏 / 远控时隐藏浮窗")
+                                .font_bold()
+                                .text_color(TEXT_PRIMARY);
+                            ui.text("开启后对所有浮窗启用系统防截屏保护（WDA_EXCLUDEFROMCAPTURE），远程桌面、录屏或共享屏幕时将隐藏浮窗，也可防止整屏采集套娃；关闭后远控完全可见。")
+                                .text_size(12.0)
+                                .text_color(TEXT_SUBTLE);
+                        });
+                        let mut hide = snap.hide_from_capture;
+                        if ui.switch(&mut hide, "").changed() {
+                            self.bridge
+                                .send_command(UiCommand::SetHideFromCapture(hide));
+                        }
+                    });
+
+                ui.row().w_fill().h(1).bg(BORDER_ROW);
+
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    let (dot_col, status_text) = if snap.hide_from_capture {
+                        (
+                            Color::hex(0xB97A18),
+                            "当前已开启：所有浮窗对远控、录屏与屏幕共享不可见（修改即时生效）",
+                        )
+                    } else {
+                        (
+                            LIVE_GREEN,
+                            "当前已关闭：远程连接、录屏与共享屏幕均可正常看到所有浮窗与拾取器",
+                        )
+                    };
+                    ui.column().size(7, 7).bg(dot_col).rounded_full();
+                    ui.text(status_text)
+                        .text_size(12.0)
+                        .text_color(TEXT_SECONDARY);
+                });
+            });
     }
 
     fn render_settings_shortcuts_tab(&mut self, ui: &mut Ui<'_>, snap: &DashboardSnapshot) {
@@ -4507,9 +4571,10 @@ mod tests {
             }
         }
 
-        // 验证双栏设置弹窗 4 个 Tab 均可正常离屏渲染
+        // 验证双栏设置弹窗 5 个 Tab 均可正常离屏渲染
         app.test_open_settings = true;
         for tab in [
+            SettingsTab::General,
             SettingsTab::Shortcuts,
             SettingsTab::Gestures,
             SettingsTab::Updates,

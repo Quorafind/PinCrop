@@ -657,6 +657,8 @@ pub fn send_shortcut_to_foreground(
 
 /// 将目标源窗口稳定激活至前台键盘焦点（必要时短时桥接前台线程输入队列以越过前台锁）。
 pub fn ensure_foreground_window(hwnd: HWND) {
+    // 透明停放中的源窗口带鼠标穿透：必须先同步解除停放，否则 SendInput 会点穿到它下面的窗口
+    crate::window::source_park::release_for_foreground(hwnd);
     unsafe {
         if !IsWindow(Some(hwnd)).as_bool() {
             return;

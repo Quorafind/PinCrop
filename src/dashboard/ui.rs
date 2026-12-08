@@ -1299,7 +1299,7 @@ impl DashboardApp {
                 let inner_w = (ui.available_width() - 2.0).clamp(140.0, 480.0);
                 let inner_h = (inner_w * 10.0 / 16.0).round();
 
-                let (_, thumb_resp) = ui
+                let (overlay_clicked, thumb_resp) = ui
                     .stack()
                     .w(inner_w + 2.0)
                     .h(inner_h + 2.0)
@@ -1350,7 +1350,7 @@ impl DashboardApp {
                         }
 
                         // 悬停遮罩与「创建浮窗」主色药丸
-                        render_thumb_hover_overlay(
+                        let overlay_clicked = render_thumb_hover_overlay(
                             ui,
                             if follow_on {
                                 "创建跟随浮窗"
@@ -1363,12 +1363,13 @@ impl DashboardApp {
                         if picked {
                             render_thumb_picked_badge(ui, "已创建浮窗");
                         }
+                        overlay_clicked
                     });
 
                 if thumb_resp.hovered() {
                     ui.set_cursor(CursorIcon::Pointer);
                 }
-                if thumb_resp.clicked() {
+                if overlay_clicked || thumb_resp.clicked() {
                     if follow_on {
                         self.bridge.send_command(UiCommand::CreateForApp {
                             app_key: win.app_key.clone(),
@@ -1469,7 +1470,7 @@ impl DashboardApp {
                 let inner_w = (ui.available_width() - 2.0).clamp(140.0, 480.0);
                 let inner_h = (inner_w * 10.0 / 16.0).round();
 
-                let (_, thumb_resp) = ui
+                let (overlay_clicked, thumb_resp) = ui
                     .stack()
                     .w(inner_w + 2.0)
                     .h(inner_h + 2.0)
@@ -1540,16 +1541,17 @@ impl DashboardApp {
                                     });
                             });
 
-                        render_thumb_hover_overlay(ui, "创建浮窗");
+                        let overlay_clicked = render_thumb_hover_overlay(ui, "创建浮窗");
                         if picked {
                             render_thumb_picked_badge(ui, "已创建浮窗");
                         }
+                        overlay_clicked
                     });
 
                 if thumb_resp.hovered() {
                     ui.set_cursor(CursorIcon::Pointer);
                 }
-                if thumb_resp.clicked() {
+                if overlay_clicked || thumb_resp.clicked() {
                     self.bridge.send_command(UiCommand::CreateForTerminal {
                         shell_pid: sess.shell_pid,
                         shell_name: sess.shell_name.clone(),
@@ -1623,7 +1625,7 @@ impl DashboardApp {
                 let inner_w = (ui.available_width() - 2.0).clamp(140.0, 480.0);
                 let inner_h = (inner_w * 10.0 / 16.0).round();
 
-                let (_, thumb_resp) = ui
+                let (overlay_clicked, thumb_resp) = ui
                     .stack()
                     .w(inner_w + 2.0)
                     .h(inner_h + 2.0)
@@ -1721,7 +1723,7 @@ impl DashboardApp {
                                 });
                         }
 
-                        render_thumb_hover_overlay(
+                        let overlay_clicked = render_thumb_hover_overlay(
                             ui,
                             if tab.capturing {
                                 "重新框选"
@@ -1732,12 +1734,13 @@ impl DashboardApp {
                         if picked {
                             render_thumb_picked_badge(ui, "已创建浮窗");
                         }
+                        overlay_clicked
                     });
 
                 if thumb_resp.hovered() {
                     ui.set_cursor(CursorIcon::Pointer);
                 }
-                if thumb_resp.clicked() {
+                if overlay_clicked || thumb_resp.clicked() {
                     if tab.capturing {
                         self.bridge.send_command(UiCommand::ChromeReselectTab {
                             tab_id: tab.tab_id,
@@ -2847,6 +2850,40 @@ impl DashboardApp {
                         .text_color(TEXT_SECONDARY);
                 });
             });
+
+        ui.row().px(4).pt(8).children(|ui| {
+            ui.text("浮窗画面").text_size(12.0).text_color(TEXT_SUBTLE);
+        });
+
+        ui.column()
+            .w_fill()
+            .p(16)
+            .gap(12)
+            .bg(BG_SURFACE)
+            .border(1, BORDER_BASE)
+            .rounded(10)
+            .children(|ui| {
+                ui.row()
+                    .w_fill()
+                    .gap(16)
+                    .items_center()
+                    .justify_between()
+                    .children(|ui| {
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            ui.text("源窗口最小化后继续播放")
+                                .font_bold()
+                                .text_color(TEXT_PRIMARY);
+                            ui.text("系统不再绘制最小化的窗口，浮窗画面会冻结。开启后，源窗口最小化时会被改为完全透明且可点穿的还原状态，浮窗照常实时刷新；从任务栏或 Alt+Tab 切回它即恢复原样，关闭浮窗后自动重新最小化。")
+                                .text_size(12.0)
+                                .text_color(TEXT_SUBTLE);
+                        });
+                        let mut keep = snap.keep_alive_minimized;
+                        if ui.switch(&mut keep, "").changed() {
+                            self.bridge
+                                .send_command(UiCommand::SetKeepAliveMinimized(keep));
+                        }
+                    });
+            });
     }
 
     fn render_settings_shortcuts_tab(&mut self, ui: &mut Ui<'_>, snap: &DashboardSnapshot) {
@@ -3604,14 +3641,21 @@ fn render_app_placeholder(ui: &mut Ui<'_>, w: f32, h: f32, tint: Color, hint: &s
     });
 }
 
-fn render_thumb_hover_overlay(ui: &mut Ui<'_>, label: &str) {
-    ui.row()
+/// 缩略图悬停遮罩与主色药丸，返回本帧是否点击了遮罩。
+///
+/// 遮罩带 `hover` 样式，在 cpui 中会成为铺满缩略图的最上层可交互控件：按下/松开都命中遮罩自身，
+/// 外层缩略图容器的 `clicked()` 永远收不到点击（`hovered()` 会包含子控件，`clicked()` 不会）。
+/// 调用方必须把这里的返回值与外层 `clicked()` 合并，否则卡片点击毫无反应。
+#[must_use]
+fn render_thumb_hover_overlay(ui: &mut Ui<'_>, label: &str) -> bool {
+    let (_, resp) = ui
+        .row()
         .fill()
         .center()
         .bg(Color::hex(0x2A241E).alpha(0.38))
         .opacity(0.0)
         .hover(|s| s.opacity(1.0))
-        .children(|ui| {
+        .children_with_response(|ui| {
             ui.row()
                 .h(32)
                 .px(14)
@@ -3629,6 +3673,7 @@ fn render_thumb_hover_overlay(ui: &mut Ui<'_>, label: &str) {
                         .text_color(Color::hex(0xFFFFFF));
                 });
         });
+    resp.clicked()
 }
 
 fn render_thumb_picked_badge(ui: &mut Ui<'_>, label: &str) {
@@ -4651,6 +4696,70 @@ mod tests {
         assert_eq!(
             px, 0xFFFDF8,
             "titlebar search box bottom interior should stay intact warm paper #FFFDF8"
+        );
+    }
+
+    /// 回归：v0.4.0 起缩略图上铺满的悬停遮罩（带 hover 样式）会抢走点击，
+    /// 「新建捕获」里的窗口/终端/网页卡片点击毫无反应，只有屏幕拾取能用。
+    #[test]
+    fn clicking_capture_card_thumbnails_sends_create_commands() {
+        let bridge = DashboardBridge::new();
+        bridge.update_snapshot(|s| {
+            s.chrome_connected = true;
+            s.windows.push(TargetWindowItem {
+                hwnd_raw: 7001,
+                app_name: "mpv".to_string(),
+                app_key: "mpv".to_string(),
+                title: "video.mp4 - mpv".to_string(),
+                minimized: false,
+                peer_count: 1,
+            });
+            s.window_previews
+                .insert(7001, WindowPreviewState::Unavailable);
+            s.chrome_tabs.push(TargetChromeTabItem {
+                tab_id: 42,
+                title: "LINUX DO".to_string(),
+                url: "https://linux.do/".to_string(),
+                domain: "linux.do".to_string(),
+                active: true,
+                capturing: false,
+            });
+        });
+
+        let mut target = cpui::Offscreen::new(1120.0, 720.0, 1.0).expect("offscreen");
+        let mut ctx = cpui::Context::new(pincrop_light_theme());
+        let mut app = DashboardApp::new(bridge.clone(), false);
+        app.page = NavPage::Capture;
+        app.prev_page = NavPage::Capture;
+
+        let mut click_card = |filter: CaptureFilter| -> Vec<UiCommand> {
+            app.capture_filter = filter;
+            ctx.input.pointer = None;
+            let _ = ctx.frame(&mut target, &mut app);
+            let _ = ctx.frame(&mut target, &mut app);
+            // 1120×720 下网格首张卡片缩略图约占 (249..503, 201..360)，取其中心
+            let at = (376.0, 280.0);
+            ctx.input.pointer = Some(at);
+            let _ = ctx.frame(&mut target, &mut app);
+            (ctx.input.pressed, ctx.input.down) = (true, true);
+            let _ = ctx.frame(&mut target, &mut app);
+            (ctx.input.released, ctx.input.down) = (true, false);
+            let _ = ctx.frame(&mut target, &mut app);
+            bridge.drain_commands()
+        };
+
+        let cmds = click_card(CaptureFilter::Windows);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, UiCommand::CreateForWindow { hwnd_raw: 7001 })),
+            "clicking a window card must create a float, got {cmds:?}"
+        );
+
+        let cmds = click_card(CaptureFilter::Web);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, UiCommand::ChromeFocusTabForCapture { tab_id: 42 })),
+            "clicking a web card must go to region select, got {cmds:?}"
         );
     }
 

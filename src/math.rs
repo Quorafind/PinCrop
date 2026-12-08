@@ -1,5 +1,16 @@
 //! 纯几何、UV 裁剪与等比缩放数学工具模块。
 
+/// 浮窗内容宽高比允许范围：要容纳单行状态栏、细长侧边栏这类极扁/极窄裁剪，
+/// 范围过窄会把内容强行拉伸变形（旧值 0.1..10 会把 900×72 的状态栏压成 10:1）。
+pub const MIN_ASPECT: f32 = 0.02;
+pub const MAX_ASPECT: f32 = 50.0;
+
+/// 浮窗内容区最短边下限（逻辑像素，调用方按 DPI 缩放）。
+///
+/// 只作为防止窗口塌缩到无法抓取的兜底：小选区应按 1:1 原尺寸显示，也必须能继续缩小，
+/// 因此这里刻意取得很小，不能再像旧版那样把小裁剪强行放大到 48~110px。
+pub const MIN_CONTENT_SHORT_EDGE: f32 = 16.0;
+
 /// 整数矩形（与 Win32 `RECT` 坐标系一致：左上包含、右下不包含）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RectI {
@@ -128,7 +139,7 @@ impl CropUv {
     pub fn aspect_ratio(self, tex_w: u32, tex_h: u32) -> f32 {
         let w = (tex_w.max(1) as f32) * (self.u1 - self.u0).max(1e-4);
         let h = (tex_h.max(1) as f32) * (self.v1 - self.v0).max(1e-4);
-        (w / h).clamp(0.1, 10.0)
+        (w / h).clamp(MIN_ASPECT, MAX_ASPECT)
     }
 
     /// 将浮窗内归一化坐标 `(nx, ny)` 映射回源纹理归一化坐标（供阶段三反向交互使用）。
@@ -188,8 +199,8 @@ pub fn constrain_aspect_rect(
     aspect: f32,
     min_short_edge: i32,
 ) -> RectI {
-    let aspect = aspect.clamp(0.1, 10.0);
-    let min_short = min_short_edge.max(64) as f32;
+    let aspect = aspect.clamp(MIN_ASPECT, MAX_ASPECT);
+    let min_short = min_short_edge.max(8) as f32;
     let (min_w, min_h) = if aspect >= 1.0 {
         ((min_short * aspect).round() as i32, min_short as i32)
     } else {
@@ -366,13 +377,13 @@ pub fn fit_content_size_with_aspect(
     max_w: f32,
     max_h: f32,
 ) -> (i32, i32) {
-    let aspect = aspect.clamp(0.1, 10.0);
+    let aspect = aspect.clamp(MIN_ASPECT, MAX_ASPECT);
     let max_w = max_w.max(64.0);
     let max_h = max_h.max(64.0);
-    let min_short = min_short_edge.max(32.0);
+    let min_short = min_short_edge.max(8.0);
 
     // 满足 w <= max_w 且 w / aspect <= max_h 的最大允许宽度
-    let hi_w = max_w.min(max_h * aspect).max(32.0);
+    let hi_w = max_w.min(max_h * aspect).max(8.0);
     // 满足 min(w, w / aspect) >= min_short 的最小允许宽度；若超出上限则优先保比例与不溢屏
     let min_w_for_short = if aspect >= 1.0 {
         min_short * aspect
@@ -383,7 +394,7 @@ pub fn fit_content_size_with_aspect(
 
     let w = preferred_w.max(1.0).clamp(lo_w, hi_w);
     let h = w / aspect;
-    (w.round().max(32.0) as i32, h.round().max(32.0) as i32)
+    (w.round().max(8.0) as i32, h.round().max(8.0) as i32)
 }
 
 /// 根据源内容尺寸与工作区范围计算新建浮窗的合理初始矩形（严格保持内容宽高比）。
@@ -394,22 +405,16 @@ pub fn compute_initial_float_rect(
     prefer_x: Option<i32>,
     prefer_y: Option<i32>,
 ) -> RectI {
-    let raw_w = content_w.max(16) as f32;
-    let raw_h = content_h.max(16) as f32;
-    let aspect = (raw_w / raw_h).clamp(0.1, 10.0);
+    let raw_w = content_w.max(8) as f32;
+    let raw_h = content_h.max(8) as f32;
+    let aspect = (raw_w / raw_h).clamp(MIN_ASPECT, MAX_ASPECT);
 
     let max_w = ((work_area.width() as f32) * 0.42).clamp(360.0, 640.0);
     let max_h = ((work_area.height() as f32) * 0.42).clamp(240.0, 480.0);
 
-    // 若原尺寸远大于画中画默认上限则等比缩小；若极小（长边 < 140）则等比放大到可轻松拖拽
-    let preferred_w = if raw_w.max(raw_h) < 140.0 {
-        let up = 140.0 / raw_w.max(raw_h);
-        raw_w * up
-    } else {
-        raw_w
-    };
-    let min_short = raw_w.min(raw_h).clamp(48.0, 96.0);
-    let (w, h) = fit_content_size_with_aspect(preferred_w, aspect, min_short, max_w, max_h);
+    // 大于画中画默认上限时等比缩小；小内容一律按 1:1 原尺寸显示，绝不放大
+    let min_short = raw_w.min(raw_h).min(MIN_CONTENT_SHORT_EDGE);
+    let (w, h) = fit_content_size_with_aspect(raw_w, aspect, min_short, max_w, max_h);
 
     let margin = 24;
     let default_x = work_area.right - w - margin;
@@ -503,6 +508,35 @@ mod tests {
         let small = compute_initial_float_rect(300, 200, work, Some(100), Some(100));
         assert_eq!(small.width(), 300);
         assert_eq!(small.height(), 200);
+
+        // 小于旧版 140px 放大阈值的小内容同样 1:1，绝不放大
+        let tiny = compute_initial_float_rect(120, 40, work, Some(100), Some(100));
+        assert_eq!((tiny.width(), tiny.height()), (120, 40));
+        let thin = compute_initial_float_rect(320, 24, work, Some(100), Some(100));
+        assert_eq!((thin.width(), thin.height()), (320, 24));
+    }
+
+    #[test]
+    fn small_cropped_float_can_shrink_and_never_snaps_larger() {
+        // 200x40（5:1）小裁剪浮窗：旧版最短边下限 110px 会一拖动就弹成 550x110，只能放大
+        let aspect = 5.0;
+        let min_short = MIN_CONTENT_SHORT_EDGE as i32;
+        let start = RectI::new(100, 100, 300, 140);
+        let shrunk = RectI::new(100, 100, 200, 120);
+        let out = constrain_aspect_rect(shrunk, ResizeEdge::BottomRight, aspect, min_short);
+        assert_eq!((out.left, out.top), (100, 100));
+        assert!(out.width() < start.width() && out.height() < start.height());
+        assert!(((out.width() as f32 / out.height() as f32) - aspect).abs() < 0.3);
+
+        // 下限只兜底防塌缩：最短边不低于 MIN_CONTENT_SHORT_EDGE
+        let collapse = RectI::new(100, 100, 110, 102);
+        let floor = constrain_aspect_rect(collapse, ResizeEdge::BottomRight, aspect, min_short);
+        assert_eq!(floor.height(), min_short);
+        assert_eq!(floor.width(), min_short * 5);
+
+        // 滚轮缩小同理：40px 高的内容缩小 8% 后必须真的变小
+        let (cw, ch) = fit_content_size_with_aspect(200.0 / 1.08, aspect, MIN_CONTENT_SHORT_EDGE, 1600.0, 900.0);
+        assert!(cw < 200 && ch < 40);
     }
 
     #[test]
@@ -555,11 +589,12 @@ mod tests {
         assert!(th <= 840 && tw <= 1600);
         assert!(((tw as f32 / th as f32) - aspect_tall).abs() < 0.02);
 
-        // 超扁横条（如底部状态栏 900x72，aspect = 12.5 -> clamp 10.0）：高度不被单边拉坏
-        let aspect_wide = (900.0_f32 / 72.0).clamp(0.1, 10.0);
-        let (ww, wh) = fit_content_size_with_aspect(900.0, aspect_wide, 48.0, 1600.0, 840.0);
-        assert!(ww <= 1600 && wh <= 840);
-        assert!(((ww as f32 / wh as f32) - aspect_wide).abs() < 0.15);
+        // 超扁横条（如底部状态栏 900x72，aspect = 12.5）：必须保持真实比例 1:1 呈现，不得被夹到 10:1 而拉伸变形
+        let aspect_wide = 900.0_f32 / 72.0;
+        let (ww, wh) = fit_content_size_with_aspect(900.0, aspect_wide, 16.0, 1600.0, 840.0);
+        assert_eq!((ww, wh), (900, 72));
+        let uv_wide = CropUv::from_sub_rect(RectI::new(0, 0, 1920, 1080), RectI::new(0, 1000, 900, 1072));
+        assert!((uv_wide.aspect_ratio(1920, 1080) - aspect_wide).abs() < 0.05);
 
         // 窄长局部框选创建浮窗也必须保比例且位于工作区内
         let work = RectI::new(0, 0, 1920, 1040);

@@ -146,6 +146,26 @@ pub fn compute_hud_layout(win_w: f32, _win_h: f32, content_pad: f32, dpi_scale: 
     }
 }
 
+/// 内容区是否放得下完整 HUD 胶囊工具条。
+///
+/// 小裁剪浮窗（如单行状态栏）放不下工具条时整体隐藏并且不参与命中检测，
+/// 否则工具条会溢出内容区遮住画面、吞掉拖动；此时所有功能仍可从右键菜单使用。
+pub fn hud_fits(win_w: f32, win_h: f32, content_pad: f32, dpi_scale: f32) -> bool {
+    let s = dpi_scale.clamp(0.75, 3.0);
+    let pad = content_pad.max(0.0);
+    let layout = compute_hud_layout(win_w, win_h, content_pad, dpi_scale);
+    layout.bar.left >= pad
+        && layout.bar.right <= win_w - pad
+        && layout.bar.bottom + 4.0 * s <= win_h - pad
+}
+
+/// 内容圆角半径：常规尺寸 10 逻辑像素，极小浮窗按最短边收缩，避免被裁成胶囊形。
+fn content_corner_radius(win_w: f32, win_h: f32, content_pad: f32, s: f32) -> f32 {
+    let pad = content_pad.max(0.0);
+    let short = (win_w - pad * 2.0).min(win_h - pad * 2.0).max(0.0);
+    (10.0 * s).min(short * 0.25)
+}
+
 pub fn hit_test_hud(
     x: f32,
     y: f32,
@@ -154,6 +174,9 @@ pub fn hit_test_hud(
     content_pad: f32,
     dpi_scale: f32,
 ) -> Option<HudButton> {
+    if !hud_fits(win_w, win_h, content_pad, dpi_scale) {
+        return None;
+    }
     let layout = compute_hud_layout(win_w, win_h, content_pad, dpi_scale);
     for b in layout.buttons {
         if x >= b.left && x <= b.right && y >= b.top && y <= b.bottom {
@@ -171,6 +194,9 @@ pub fn is_point_in_hud_bar(
     content_pad: f32,
     dpi_scale: f32,
 ) -> bool {
+    if !hud_fits(win_w, win_h, content_pad, dpi_scale) {
+        return false;
+    }
     let b = compute_hud_layout(win_w, win_h, content_pad, dpi_scale).bar;
     x >= b.left && x <= b.right && y >= b.top && y <= b.bottom
 }
@@ -328,7 +354,12 @@ impl FloatRenderer {
             ],
             win_size: [self.width as f32, self.height as f32],
             opacity: params.opacity.clamp(0.15, 1.0),
-            corner_radius: 10.0 * s,
+            corner_radius: content_corner_radius(
+                self.width as f32,
+                self.height as f32,
+                params.content_pad,
+                s,
+            ),
             border_color,
             border_width: if params.click_through
                 || params.interact_enabled
@@ -433,7 +464,12 @@ impl FloatRenderer {
             crop_uv: [0.0, 0.0, 1.0, 1.0],
             win_size: [self.width as f32, self.height as f32],
             opacity: params.opacity.clamp(0.15, 1.0),
-            corner_radius: 10.0 * s,
+            corner_radius: content_corner_radius(
+                self.width as f32,
+                self.height as f32,
+                params.content_pad,
+                s,
+            ),
             border_color,
             border_width: if params.click_through || params.paused || border_override.is_some() {
                 2.0 * s
@@ -522,6 +558,7 @@ impl FloatRenderer {
         let ct = pad;
         let cr = (w - pad).max(cl + 1.0);
         let cb = (h - pad).max(ct + 1.0);
+        let show_bar = hud.visible && hud_fits(w, h, pad, s);
 
         unsafe {
             dc.SetTarget(target);
@@ -574,7 +611,7 @@ impl FloatRenderer {
             }
 
             // 2. 悬停顶部圆角胶囊工具条
-            if hud.visible && !hud.cropping_mode {
+            if show_bar && !hud.cropping_mode {
                 let layout = compute_hud_layout(w, h, pad, s);
                 let bg = dc.CreateSolidColorBrush(
                     &D2D1_COLOR_F {
@@ -813,7 +850,7 @@ impl FloatRenderer {
             }
 
             // 3. 非悬停时的极简状态圆点（右上角：浅蓝=穿透，翠绿=反向交互，琥珀黄=暂停）
-            if !hud.visible
+            if !show_bar
                 && !hud.cropping_mode
                 && (hud.paused || hud.click_through || hud.interact_enabled)
             {
@@ -863,6 +900,21 @@ impl FloatRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hud_hides_and_stops_hit_testing_on_tiny_cropped_floats() {
+        // 200x40 内容（含 14px 阴影边距）放不下工具条：不绘制、不命中，鼠标落点交给拖动
+        let (w, h, pad) = (228.0, 68.0, 14.0);
+        assert!(!hud_fits(w, h, pad, 1.0));
+        assert_eq!(hit_test_hud(w * 0.5, pad + 16.0, w, h, pad, 1.0), None);
+        assert!(!is_point_in_hud_bar(w * 0.5, pad + 16.0, w, h, pad, 1.0));
+        // 常规尺寸浮窗照常显示工具条
+        assert!(hud_fits(480.0, 300.0, 14.0, 1.0));
+        assert!(hud_fits(640.0, 360.0, 21.0, 1.5));
+        // 圆角随最短边收缩，常规尺寸保持 10 逻辑像素
+        assert!((content_corner_radius(228.0, 68.0, 14.0, 1.0) - 10.0).abs() < 1e-3);
+        assert!((content_corner_radius(228.0, 44.0, 14.0, 1.0) - 4.0).abs() < 1e-3);
+    }
 
     #[test]
     fn hud_layout_buttons_do_not_overlap_and_hit_test_matches() {

@@ -47,7 +47,7 @@ use windows::{
                 TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
                 WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CAPTURECHANGED, WM_CHAR,
                 WM_DPICHANGED,
-                WM_EXITSIZEMOVE, WM_IME_COMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP,
+                MINMAXINFO, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP,
                 WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
                 WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST,
                 WM_NCLBUTTONDOWN, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
@@ -80,12 +80,13 @@ use crate::{
         forward_mouse_event, is_injected_message, recommended_forward_mode,
     },
     math::{
-        CropUv, RectI, ResizeEdge, calibrate_window_crop_uv, compute_initial_float_rect,
-        constrain_aspect_rect_with_pad, fit_content_size_with_aspect,
+        CropUv, MIN_CONTENT_SHORT_EDGE, RectI, ResizeEdge, calibrate_window_crop_uv,
+        compute_initial_float_rect, constrain_aspect_rect_with_pad, fit_content_size_with_aspect,
         map_float_client_to_source_screen, resolve_wgc_window_screen_rect,
     },
     terminal::read_clipboard_text,
     window::{
+        source_park::KeepAliveTarget,
         virtual_desktop::VirtualDesktopHelper,
         window_list::{find_best_window_for_app, query_window_app},
         window_thumb::{
@@ -257,7 +258,9 @@ impl FloatWindow {
         let content_rect = if let Some(r) = spec.initial_rect {
             let max_w = (work.width() - pad * 2).max(120) as f32;
             let max_h = (work.height() - pad * 2).max(120) as f32;
-            let min_short = (r.width().min(r.height()) as f32).clamp(48.0, 96.0);
+            // 框选区域按 1:1 原尺寸呈现：只在选区本身比兜底下限还小时才保持选区原样，绝不放大
+            let min_short =
+                (r.width().min(r.height()) as f32).min(MIN_CONTENT_SHORT_EDGE * dpi_scale);
             let (cw, ch) =
                 fit_content_size_with_aspect(r.width().max(16) as f32, aspect, min_short, max_w, max_h);
             let min_left = work.left + pad;
@@ -660,6 +663,17 @@ impl FloatWindow {
 
     pub fn is_chrome_tab(&self) -> bool {
         self.capture.chrome_tab_id().is_some()
+    }
+
+    /// 源窗口最小化后仍需保持出帧的采集源：仅限正在显示且未暂停的 WGC 窗口采集。
+    pub fn keep_alive_target(&self) -> Option<KeepAliveTarget> {
+        if !self.visible || self.paused || self.is_chrome_tab() {
+            return None;
+        }
+        self.bound_hwnd.map(|hwnd| KeepAliveTarget {
+            hwnd,
+            send_to_bottom: !self.capture.border_hidden(),
+        })
     }
 
     pub fn update_chrome_title(&mut self, title: &str) {
@@ -1238,11 +1252,12 @@ impl FloatWindow {
             return;
         }
         let work = work_area_for_window(hwnd);
-        let cur_cw = (rc.right - rc.left - pad * 2).max(64) as f32;
+        let min_short = MIN_CONTENT_SHORT_EDGE * dpi_scale_for_hwnd(hwnd);
+        let cur_cw = ((rc.right - rc.left - pad * 2) as f32).max(min_short);
         let max_w = ((work.width() - pad * 2) as f32 * 0.90).max(240.0);
         let max_h = ((work.height() - pad * 2) as f32 * 0.90).max(180.0);
         let (content_w, content_h) =
-            fit_content_size_with_aspect(cur_cw, aspect, 64.0, max_w, max_h);
+            fit_content_size_with_aspect(cur_cw, aspect, min_short, max_w, max_h);
 
         let new_w = content_w + pad * 2;
         let new_h = content_h + pad * 2;
@@ -1251,6 +1266,43 @@ impl FloatWindow {
         let left = rc.left.clamp(work.left, max_left);
         let top = rc.top.clamp(work.top, max_top);
 
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                left,
+                top,
+                new_w,
+                new_h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        Self::ensure_renderer_synced_rc(float_rc);
+    }
+
+    /// 按当前内容比例把浮窗内容区放到屏幕矩形 `content` 上（以其宽度为准、等比求高，限制在工作区内）。
+    fn fit_window_to_content_rect_rc(float_rc: &Rc<RefCell<Self>>, content: RectI) {
+        let (hwnd, pad, aspect) = {
+            let f = float_rc.borrow();
+            (f.hwnd, f.content_pad_px(), f.aspect_ratio())
+        };
+        let work = work_area_for_window(hwnd);
+        let min_short = MIN_CONTENT_SHORT_EDGE * dpi_scale_for_hwnd(hwnd);
+        let max_w = ((work.width() - pad * 2) as f32 * 0.90).max(240.0);
+        let max_h = ((work.height() - pad * 2) as f32 * 0.90).max(180.0);
+        let (cw, ch) = fit_content_size_with_aspect(
+            content.width().max(1) as f32,
+            aspect,
+            min_short,
+            max_w,
+            max_h,
+        );
+        let new_w = cw + pad * 2;
+        let new_h = ch + pad * 2;
+        let max_left = (work.right - new_w).max(work.left);
+        let max_top = (work.bottom - new_h).max(work.top);
+        let left = (content.left - pad).clamp(work.left, max_left);
+        let top = (content.top - pad).clamp(work.top, max_top);
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
@@ -1276,8 +1328,9 @@ impl FloatWindow {
         }
         let work = work_area_for_window(hwnd);
         let pad_f = pad as f32;
-        let cur_cw = ((rc.right - rc.left) as f32 - pad_f * 2.0).max(64.0);
-        let cur_ch = ((rc.bottom - rc.top) as f32 - pad_f * 2.0).max(48.0);
+        let min_short = MIN_CONTENT_SHORT_EDGE * dpi_scale_for_hwnd(hwnd);
+        let cur_cw = ((rc.right - rc.left) as f32 - pad_f * 2.0).max(1.0);
+        let cur_ch = ((rc.bottom - rc.top) as f32 - pad_f * 2.0).max(1.0);
         let cx = (rc.left + rc.right) as f32 * 0.5;
         let cy = (rc.top + rc.bottom) as f32 * 0.5;
 
@@ -1285,7 +1338,7 @@ impl FloatWindow {
         let max_w = ((work.width() - pad * 2) as f32 * 0.90).max(320.0);
         let max_h = ((work.height() - pad * 2) as f32 * 0.90).max(240.0);
         let (new_cw, new_ch) =
-            fit_content_size_with_aspect(cur_cw * factor, aspect, 64.0, max_w, max_h);
+            fit_content_size_with_aspect(cur_cw * factor, aspect, min_short, max_w, max_h);
 
         if ((new_cw as f32) - cur_cw).abs() < 1.0 && ((new_ch as f32) - cur_ch).abs() < 1.0 {
             return;
@@ -1871,6 +1924,19 @@ unsafe extern "system" fn float_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // 系统默认最小跟踪尺寸（约 136×39 px）会在拖拽缩放与 SetWindowPos 时把小裁剪浮窗强行撑大；
+    // 尺寸下限统一由 WM_SIZING / fit_content_size_with_aspect 按内容比例把控。
+    // 必须在取 GWLP_USERDATA 之前处理：创建期间的首次 SetWindowPos 也会触发本消息。
+    if msg == WM_GETMINMAXINFO {
+        let info = lparam.0 as *mut MINMAXINFO;
+        if !info.is_null() {
+            unsafe {
+                (*info).ptMinTrackSize.x = 8;
+                (*info).ptMinTrackSize.y = 8;
+            }
+        }
+        return LRESULT(0);
+    }
     if msg == WM_NCDESTROY {
         unsafe {
             let _ = KillTimer(Some(hwnd), TIMER_FOLLOW_APP);
@@ -2130,7 +2196,7 @@ unsafe extern "system" fn float_wnd_proc(
                         let f = float_rc.borrow();
                         (
                             f.aspect_ratio(),
-                            (110.0 * f.dpi_scale()).round() as i32,
+                            (MIN_CONTENT_SHORT_EDGE * f.dpi_scale()).round() as i32,
                             f.content_pad_px(),
                         )
                     };
@@ -2475,7 +2541,7 @@ unsafe extern "system" fn float_wnd_proc(
             }
             let mx = loword_i32(lparam.0 as usize);
             let my = hiword_i32(lparam.0 as usize);
-            let mut sync_aspect = false;
+            let mut crop_resize_to: Option<RectI> = None;
             let mut forward_up: Option<(i32, i32, ForwardMouseKind)> = None;
 
             if let Ok(mut f) = float_rc.try_borrow_mut() {
@@ -2490,7 +2556,18 @@ unsafe extern "system" fn float_wnd_proc(
                         if sel.width() >= 16 && sel.height() >= 16 && !content_box.is_empty() {
                             let sub_uv = CropUv::from_sub_rect(content_box, sel);
                             f.crop_uv = f.crop_uv.compose(sub_uv);
-                            sync_aspect = true;
+                            // 裁剪 = 剪掉选框外的部分：浮窗收缩到选框本身（保持当前显示比例），
+                            // 而不是保持原宽度把小区域放大
+                            let mut wr = RECT::default();
+                            if unsafe { GetWindowRect(hwnd, &mut wr) }.is_ok() {
+                                let sel_in_content = sel.intersect(content_box);
+                                crop_resize_to = Some(RectI::new(
+                                    wr.left + sel_in_content.left,
+                                    wr.top + sel_in_content.top,
+                                    wr.left + sel_in_content.right,
+                                    wr.top + sel_in_content.bottom,
+                                ));
+                            }
                         }
                     }
                     f.finish_crop_mode();
@@ -2567,8 +2644,8 @@ unsafe extern "system" fn float_wnd_proc(
             if let Some((sx, sy, kind)) = forward_up {
                 dispatch_mouse_forward(&float_rc, hwnd, sx, sy, kind, false);
             }
-            if sync_aspect {
-                FloatWindow::sync_window_to_aspect_rc(&float_rc);
+            if let Some(content) = crop_resize_to {
+                FloatWindow::fit_window_to_content_rect_rc(&float_rc, content);
             }
             LRESULT(0)
         }

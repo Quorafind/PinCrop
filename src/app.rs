@@ -65,6 +65,10 @@ use crate::{
         },
         picker_overlay::{PickResult, PickerOverlay, WM_APP_PICK_DONE},
         prompt::prompt_text,
+        source_park::{
+            self, KeepAliveTarget, PARK_EVENT_FOREGROUND, PARK_EVENT_MINIMIZED,
+            WM_APP_SOURCE_PARK_EVENT,
+        },
         terminal_window::{TerminalWindow, WM_APP_TERM_DESTROYED},
         tray::{FloatMenuEntry, TrayIcon, TrayMenuAction, WM_APP_TRAY},
         virtual_desktop::VirtualDesktopHelper,
@@ -87,6 +91,9 @@ pub const WM_APP_ACTIVATE_EXISTING: u32 = WM_APP_DASHBOARD_CMD + 1;
 const TIMER_DASHBOARD_SYNC: usize = 901;
 const DASHBOARD_SYNC_MS: u32 = 600;
 const TIMER_CHROME_SHORTCUT: usize = 902;
+/// 源窗口最小化事件后的停放延迟（等最小化状态落定再不激活地还原，避免打断系统动画）。
+const TIMER_SOURCE_PARK: usize = 903;
+const SOURCE_PARK_DELAY_MS: u32 = 120;
 const CHROME_SHORTCUT_POLL_MS: u32 = 20;
 const CHROME_SHORTCUT_MAX_ATTEMPTS: u8 = 20;
 
@@ -160,6 +167,9 @@ impl App {
             let poller = Rc::new(TerminalPoller::new());
             let chrome_bridge = Rc::new(ChromeBridge::start(host_hwnd, CHROME_WS_PORT));
             let store = WorkspaceStore::load_default();
+            // 先恢复上次异常退出遗留的透明停放窗口，再挂上最小化 / 前台切换钩子
+            source_park::recover_stale_parks(WorkspaceStore::config_dir());
+            source_park::install(host_hwnd, WorkspaceStore::config_dir());
             let (hotkeys, hotkey_ok) = HotkeyManager::register(host_hwnd, &store.hotkeys);
             let tray = TrayIcon::new(host_hwnd)?;
             tray.update_tip(&format!(
@@ -225,7 +235,10 @@ impl App {
             }
             let _ = KillTimer(Some(host_hwnd), TIMER_DASHBOARD_SYNC);
             let _ = KillTimer(Some(host_hwnd), TIMER_CHROME_SHORTCUT);
+            let _ = KillTimer(Some(host_hwnd), TIMER_SOURCE_PARK);
         }
+        // 退出前把所有透明停放的源窗口恢复原样并重新最小化
+        source_park::shutdown();
 
         // 核心线程退出后同步通知主线程 cpui 面板退出
         dashboard.request_quit();
@@ -1352,6 +1365,7 @@ impl App {
         let hotkeys_cfg = self.store.hotkeys;
         let hotkey_ok = self.hotkey_ok;
         let hide_from_capture = self.store.hide_from_capture;
+        let keep_alive_minimized = self.store.keep_alive_minimized;
 
         self.dashboard.update_snapshot(|s| {
             s.floats = floats;
@@ -1365,6 +1379,7 @@ impl App {
             s.hotkeys = hotkeys_cfg;
             s.hotkey_ok = hotkey_ok;
             s.hide_from_capture = hide_from_capture;
+            s.keep_alive_minimized = keep_alive_minimized;
             if let Some(msg) = notice {
                 s.status_notice = Some(msg);
             }
@@ -1831,6 +1846,12 @@ impl App {
                 UiCommand::ResetHotkeys => {
                     self.reset_hotkeys_to_default();
                 }
+                UiCommand::SetKeepAliveMinimized(enabled) => {
+                    self.store.keep_alive_minimized = enabled;
+                    self.reconcile_source_parking();
+                    let _ = self.store.save_default();
+                    self.sync_dashboard_snapshot(None);
+                }
                 UiCommand::SetHideFromCapture(enabled) => {
                     self.store.hide_from_capture = enabled;
                     for f in &self.floats {
@@ -1954,7 +1975,27 @@ impl App {
         if !self.has_any_windows() {
             self.all_hidden = false;
         }
+        self.reconcile_source_parking();
         self.sync_dashboard_snapshot(None);
+    }
+
+    /// 让透明停放的源窗口集合与「开启了保活、正在显示且未暂停的窗口浮窗」一致。
+    fn reconcile_source_parking(&self) {
+        if let Some(targets) = self.keep_alive_targets() {
+            source_park::reconcile(&targets);
+        }
+    }
+
+    /// 当前需要保活的源窗口；有浮窗正被借用（处于自身消息处理中）时返回 `None` 跳过本轮，
+    /// 否则会把它的源窗口误判为不再需要而重新最小化。
+    fn keep_alive_targets(&self) -> Option<Vec<KeepAliveTarget>> {
+        let mut targets = Vec::new();
+        if self.store.keep_alive_minimized {
+            for f in &self.floats {
+                targets.extend(f.try_borrow().ok()?.keep_alive_target());
+            }
+        }
+        Some(targets)
     }
 
     fn on_term_destroyed(&mut self, id: usize) {
@@ -2369,8 +2410,25 @@ unsafe extern "system" fn host_wnd_proc(
     match msg {
         WM_TIMER => {
             if wparam.0 == TIMER_DASHBOARD_SYNC {
-                if let Ok(mut app) = app_rc.try_borrow_mut() {
-                    app.sync_dashboard_if_visible_and_changed();
+                // 兜底轮询：暂停/隐藏/取消暂停、按程序跟随切窗等变化都在这里收敛；
+                // 跨进程改窗口放在释放 App 借用之后，避免期间重入的消息撞上借用
+                let targets = match app_rc.try_borrow_mut() {
+                    Ok(mut app) => {
+                        app.sync_dashboard_if_visible_and_changed();
+                        app.keep_alive_targets()
+                    }
+                    Err(_) => None,
+                };
+                if let Some(targets) = targets {
+                    source_park::reconcile(&targets);
+                }
+            } else if wparam.0 == TIMER_SOURCE_PARK {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_SOURCE_PARK);
+                }
+                let targets = app_rc.try_borrow().ok().and_then(|app| app.keep_alive_targets());
+                if let Some(targets) = targets {
+                    source_park::reconcile(&targets);
                 }
             } else if wparam.0 == TIMER_CHROME_SHORTCUT {
                 if let Ok(mut app) = app_rc.try_borrow_mut() {
@@ -2452,6 +2510,18 @@ unsafe extern "system" fn host_wnd_proc(
         }
         WM_APP_CHROME_EVENT => {
             app_rc.borrow_mut().on_chrome_events();
+            LRESULT(0)
+        }
+        WM_APP_SOURCE_PARK_EVENT => {
+            match wparam.0 {
+                PARK_EVENT_FOREGROUND => {
+                    source_park::release_for_foreground(HWND(lparam.0 as *mut _));
+                }
+                PARK_EVENT_MINIMIZED => unsafe {
+                    let _ = SetTimer(Some(hwnd), TIMER_SOURCE_PARK, SOURCE_PARK_DELAY_MS, None);
+                },
+                _ => {}
+            }
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },

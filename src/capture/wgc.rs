@@ -86,6 +86,7 @@ pub struct WgcCapture {
     frame_pending: Arc<AtomicBool>,
     frame_seq: Arc<AtomicU64>,
     initial_size: (u32, u32),
+    border_hidden: bool,
 }
 
 impl WgcCapture {
@@ -117,8 +118,8 @@ impl WgcCapture {
         )?;
         let session = frame_pool.CreateCaptureSession(&item)?;
 
-        // Windows 10 20348+ / Windows 11 支持去掉系统黄色采集边框
-        let _ = session.SetIsBorderRequired(false);
+        // Windows 10 20348+ / Windows 11 支持去掉系统黄色采集边框（更早的 Win10 会失败，边框始终可见）
+        let border_hidden = session.SetIsBorderRequired(false).is_ok();
         let _ = session.SetIsCursorCaptureEnabled(show_cursor);
 
         let state = Arc::new(Mutex::new(SharedFrameState {
@@ -277,7 +278,13 @@ impl WgcCapture {
             frame_pending,
             frame_seq,
             initial_size: (init_size.Width as u32, init_size.Height as u32),
+            border_hidden,
         })
+    }
+
+    /// 是否成功去掉了系统黄色采集边框（旧版 Win10 不支持）。
+    pub fn border_hidden(&self) -> bool {
+        self.border_hidden
     }
 
     pub fn initial_size(&self) -> (u32, u32) {

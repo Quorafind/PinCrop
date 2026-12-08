@@ -59,6 +59,14 @@ impl FloatCapture {
         }
     }
 
+    /// WGC 采集是否已去掉系统黄色采集边框（Chrome 标签页流无此边框）。
+    pub fn border_hidden(&self) -> bool {
+        match self {
+            Self::Wgc(c) => c.border_hidden(),
+            Self::ChromeTab(_) => true,
+        }
+    }
+
     pub fn chrome_tab_id(&self) -> Option<u32> {
         match self {
             Self::ChromeTab(c) => Some(c.tab_id),

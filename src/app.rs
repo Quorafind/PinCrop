@@ -2515,7 +2515,7 @@ unsafe extern "system" fn host_wnd_proc(
         WM_APP_SOURCE_PARK_EVENT => {
             match wparam.0 {
                 PARK_EVENT_FOREGROUND => {
-                    source_park::release_for_foreground(HWND(lparam.0 as *mut _));
+                    source_park::handle_foreground_event(HWND(lparam.0 as *mut _));
                 }
                 PARK_EVENT_MINIMIZED => unsafe {
                     let _ = SetTimer(Some(hwnd), TIMER_SOURCE_PARK, SOURCE_PARK_DELAY_MS, None);

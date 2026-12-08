@@ -65,7 +65,7 @@
 | **AI / Terminal 专属跟踪** | 枚举全部 Windows Terminal 标签页/分屏与独立控制台；**后台/最小化持续流式矢量刷新**；支持行列网格吸附局部裁剪（底部自动跟随最新输出）、2000 行增量回滚历史、字符级划选复制、`Ctrl + 单击` 打开链接、原生中文 IME 跟随光标原地输入（自动适配普通控制台与 Claude Code / TUI VT Raw 模式） |
 | **Chrome 网页后台局部投送** | 配套 Manifest V3 扩展（`chrome-extension/`），本机回环 `127.0.0.1:43827` 通信；支持 `Alt + Shift + P` 自由框选局部区域或 `Shift + 单击` 锁定 DOM 元素自动追踪；**切走标签页后台持续刷新**；双击浮窗不切标签即可滚动、点击、划选复制与输入中文 |
 | **WGC 零拷贝多窗画中画** | 支持**同一源窗口多次不同局部裁剪并发悬浮**、按程序创建（默认「跟随程序活跃窗口」热切换）或 `Ctrl + Alt + N` 多屏拾取器框选屏幕/窗口相对区域；DirectComposition 硬件预乘 Alpha 圆角、双层柔和阴影、八方向缩放悬停边角发亮；小选区按 1:1 原尺寸呈现并可自由缩小；**源窗口最小化后浮窗继续实时播放**（「设置 → 常规」可关） |
-| **反向键鼠双模交互** | 双击普通浮窗即可原地操作源窗口（经 DPI 与裁剪区精确逆映射）；提供 **后台静默（`PostMessageW`，不抢焦点、不闪烁）** 与 **前台兼容（`SendInput`，自动归位光标与防递归穿透）** 双模式自由切换 |
+| **反向键鼠双模交互** | 双击普通浮窗即可原地操作源窗口（经 DPI 与裁剪区精确逆映射）；自动按窗口类名识别 Electron / Chromium / WebView2 / WinUI 等现代程序；最小化停放状态下支持**隐身瞬时交互**（不弹原窗口挡屏）；提供 **后台静默（`PostMessageW`）** 与 **前台兼容（`SendInput`）** 双模式自由切换 |
 | **工作区与防打扰设计** | 默认置顶且不抢夺焦点（`WS_EX_NOACTIVATE`）、支持跨虚拟桌面、点击穿透 + `Ctrl + Alt + T` 一键逃生恢复；默认在远控/录屏中完整可见，并可在「设置 → 常规」按需实时开启 `WDA_EXCLUDEFROMCAPTURE` 防截屏隐私保护 |
 
 ---
@@ -178,10 +178,10 @@ PinCrop/
 
 ### 方式一：直接下载 Release 绿色包（推荐）
 
-1. 前往本仓库 **[Releases 页面](https://github.com/Quorafind/PinCrop/releases/latest)** 下载最新压缩包：`PinCrop-v0.4.2-windows-x64.zip`。
+1. 前往本仓库 **[Releases 页面](https://github.com/Quorafind/PinCrop/releases/latest)** 下载最新压缩包：`PinCrop-v0.4.3-windows-x64.zip`。
 2. 解压至任意文件夹，直接双击 **`pincrop.exe`** 即可运行（无需安装任何运行库，支持 Windows 10 1903+ / Windows 11 x64）。
 3. **（可选）启用 Chrome 网页后台局部投送**：
-   - 点击 PinCrop 顶部标题栏右上角的 **「Chrome 扩展」状态胶囊**（或托盘菜单 →「打开 Chrome 扩展目录」），自动定位压缩包自带的 `chrome-extension/` 文件夹（也可在 Release 页面按需单独下载 `PinCrop-chrome-extension-v0.4.2.zip`）；
+   - 点击 PinCrop 顶部标题栏右上角的 **「Chrome 扩展」状态胶囊**（或托盘菜单 →「打开 Chrome 扩展目录」），自动定位压缩包自带的 `chrome-extension/` 文件夹（也可在 Release 页面按需单独下载 `PinCrop-chrome-extension-v0.4.3.zip`）；
    - 在 Chrome / Edge 地址栏打开 `chrome://extensions`，右上角开启 **「开发者模式」** → 点击 **「加载已解压的扩展程序」** → 选择该 `chrome-extension` 文件夹即可自动连上 PinCrop（标题栏地球图标亮起翠绿）。
 
 ### 方式二：从源码编译
@@ -229,7 +229,7 @@ cargo build --release
 
 ## 已知边界说明
 
-- **源窗口最小化后继续播放**：最小化的源窗口会被改为完全透明、可点穿的还原状态以保持出帧（从任务栏 / Alt+Tab 切回即恢复，关闭浮窗后自动重新最小化）。Chrome / Edge / Electron 类程序被其他窗口完全遮挡时会自行停止绘制，网页场景建议使用 Chrome 扩展投送；以管理员权限运行或逐像素分层的窗口不做处理。
+- **源窗口最小化后继续播放**：最小化的源窗口会被改为完全透明、可点穿的还原状态以保持出帧；双击浮窗进入交互态时支持原地隐身瞬时交互，不弹回源窗口挡屏（从任务栏 / Alt+Tab 切回即正常恢复，关闭浮窗后自动重新最小化）。Chrome / Edge / Electron 类程序被其他窗口完全遮挡时会自行停止绘制，网页场景建议使用 Chrome 扩展投送；以管理员权限运行或逐像素分层的窗口不做处理。
 - **高权限 / 远控类窗口输入**：部分采用底层 Raw Input / 全局键盘钩子或以管理员权限运行的远程桌面客户端（受 Windows UIPI 与前后台焦点策略限制）无法在纯后台接收常规 Win32 键盘消息；对于此类窗口，PinCrop 默认保持**纯后台静默画中画观察（不弹窗抢屏、不闪烁）**，或建议搭配本地 Windows Terminal `ssh` + PinCrop 终端跟踪模式获得 100% 无损后台交互体验。
 
 ## 社区与致谢

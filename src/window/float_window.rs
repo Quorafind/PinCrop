@@ -35,26 +35,25 @@ use windows::{
             },
             WindowsAndMessaging::{
                 AppendMenuW, CS_DBLCLKS, CreateCaret, CreatePopupMenu, CreateWindowExW,
-                DefWindowProcW, DestroyCaret, DestroyMenu, DestroyWindow, GWL_EXSTYLE,
-                GWLP_USERDATA, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
-                GetWindowThreadProcessId, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-                HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, IDC_ARROW,
-                IDC_CROSS, KillTimer, LoadCursorW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
-                MF_STRING, PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
-                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-                SendMessageW, SetCaretPos, SetCursor, SetForegroundWindow, SetTimer,
-                SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-                TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
-                WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CAPTURECHANGED, WM_CHAR,
-                WM_DPICHANGED,
-                MINMAXINFO, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP,
-                WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-                WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST,
-                WM_NCLBUTTONDOWN, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
-                WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_SIZING, WM_SYSKEYDOWN, WM_SYSKEYUP,
-                WM_TIMER, WNDCLASSEXW,
-                WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+                DefWindowProcW, DestroyCaret, DestroyMenu, DestroyWindow, GA_ROOT, GWL_EXSTYLE,
+                GWLP_USERDATA, GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow,
+                GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HTBOTTOM, HTBOTTOMLEFT,
+                HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+                HTTRANSPARENT, IDC_ARROW, IDC_CROSS, KillTimer, LoadCursorW, MF_CHECKED, MF_GRAYED,
+                MF_POPUP, MF_SEPARATOR, MF_STRING, MINMAXINFO, PostMessageW, RegisterClassExW,
+                SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetCaretPos, SetCursor,
+                SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW,
+                SetWindowPos, ShowWindow, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+                TrackPopupMenuEx, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CAPTURECHANGED,
+                WM_CHAR, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION,
+                WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
+                WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCMOUSELEAVE,
+                WM_NCMOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE,
+                WM_SIZING, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -76,8 +75,9 @@ use crate::{
         },
     },
     input::{
-        ForwardMouseKind, InputForwardMode, forward_char_event, forward_key_event,
-        forward_mouse_event, is_injected_message, recommended_forward_mode,
+        ForwardMouseKind, ForwardRestoreHint, InputForwardMode, forward_char_event,
+        forward_key_event, forward_mouse_event, is_injected_message,
+        recommended_forward_mode_for_window, restore_float_bypass,
     },
     math::{
         CropUv, MIN_CONTENT_SHORT_EDGE, RectI, ResizeEdge, calibrate_window_crop_uv,
@@ -86,7 +86,7 @@ use crate::{
     },
     terminal::read_clipboard_text,
     window::{
-        source_park::KeepAliveTarget,
+        source_park::{self, KeepAliveTarget},
         virtual_desktop::VirtualDesktopHelper,
         window_list::{find_best_window_for_app, query_window_app},
         window_thumb::{
@@ -110,6 +110,9 @@ const SHADOW_PAD_BASE: f32 = 14.0;
 /// 按程序跟随模式定时检查定时器 ID 与间隔（毫秒）。
 const TIMER_FOLLOW_APP: usize = 1;
 const FOLLOW_APP_INTERVAL_MS: u32 = 350;
+/// `SendInput` 异步派发完成后的收尾定时器（撤销浮窗临时穿透、恢复停放源窗口隐身穿透并归还焦点）。
+const TIMER_INPUT_RESTORE: usize = 2;
+const INPUT_RESTORE_DELAY_MS: u32 = 35;
 
 // 右键菜单命令 ID
 const CMD_TOGGLE_PAUSE: u32 = 1001;
@@ -188,6 +191,9 @@ pub struct FloatWindow {
     fg_suppress_next_lbtn_up: bool,
     last_interact_px: (i32, i32),
     in_forwarding: bool,
+    pending_bypass_ex_style: Option<isize>,
+    pending_ghost_target: Option<HWND>,
+    pending_refocus_float: bool,
     chrome_drag_start: Option<(i32, i32)>,
     chrome_pending_surrogate: Option<u16>,
     chrome_suppress_ctrl_c_char: bool,
@@ -321,8 +327,10 @@ impl FloatWindow {
             .or_else(|| bound_hwnd.map(query_window_app));
         let follow_app = spec.follow_app && app_info.is_some();
 
-        let default_interact_mode =
-            recommended_forward_mode(app_info.as_ref().map(|(_, k)| k.as_str()));
+        let default_interact_mode = recommended_forward_mode_for_window(
+            bound_hwnd,
+            app_info.as_ref().map(|(_, k)| k.as_str()),
+        );
 
         let float_rc = Rc::new(RefCell::new(Self {
             id: spec.id,
@@ -364,6 +372,9 @@ impl FloatWindow {
             fg_suppress_next_lbtn_up: false,
             last_interact_px: (pad + 24, pad + 48),
             in_forwarding: false,
+            pending_bypass_ex_style: None,
+            pending_ghost_target: None,
+            pending_refocus_float: false,
             chrome_drag_start: None,
             chrome_pending_surrogate: None,
             chrome_suppress_ctrl_c_char: false,
@@ -508,6 +519,9 @@ impl FloatWindow {
             fg_suppress_next_lbtn_up: false,
             last_interact_px: (pad + 24, pad + 48),
             in_forwarding: false,
+            pending_bypass_ex_style: None,
+            pending_ghost_target: None,
+            pending_refocus_float: false,
             chrome_drag_start: None,
             chrome_pending_surrogate: None,
             chrome_suppress_ctrl_c_char: false,
@@ -823,6 +837,9 @@ impl FloatWindow {
     }
 
     pub fn set_visible(&mut self, show: bool) {
+        if !show {
+            self.finish_pending_input_restore(false);
+        }
         self.visible = show;
         unsafe {
             let _ = ShowWindow(self.hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
@@ -845,6 +862,9 @@ impl FloatWindow {
     }
 
     pub fn set_paused(&mut self, paused: bool) {
+        if paused {
+            self.finish_pending_input_restore(false);
+        }
         self.paused = paused;
         self.capture.set_paused(paused);
         self.render_now();
@@ -927,6 +947,7 @@ impl FloatWindow {
     }
 
     fn switch_to_window(&mut self, new_hwnd: HWND, new_title: String) -> bool {
+        self.finish_pending_input_restore(false);
         match WgcCapture::start(
             &self.gfx,
             CaptureTarget::Window(new_hwnd),
@@ -1005,7 +1026,66 @@ impl FloatWindow {
         }
     }
 
+    /// 安排 `SendInput` 异步派发完成后的延迟收尾（撤销浮窗临时穿透、恢复停放源窗口隐身穿透并视情况归还焦点）。
+    fn schedule_input_restore(&mut self, hint: ForwardRestoreHint, refocus_float: bool) {
+        if let Some(orig_ex) = hint.float_bypass_orig_ex {
+            if self.pending_bypass_ex_style.is_none() {
+                self.pending_bypass_ex_style = Some(orig_ex);
+            }
+        }
+        if let Some(ghost) = hint.ghost_target {
+            if let Some(prev) = self.pending_ghost_target {
+                if prev != ghost {
+                    source_park::end_ghost_interact(prev);
+                }
+            }
+            self.pending_ghost_target = Some(ghost);
+            self.pending_refocus_float |= refocus_float;
+        }
+        if self.pending_bypass_ex_style.is_some() || self.pending_ghost_target.is_some() {
+            unsafe {
+                let _ = SetTimer(
+                    Some(self.hwnd),
+                    TIMER_INPUT_RESTORE,
+                    INPUT_RESTORE_DELAY_MS,
+                    None,
+                );
+            }
+        }
+    }
+
+    /// 立即收尾待恢复的临时穿透与停放隐身交互状态；`allow_refocus` 为真且前台仍停留在隐身源窗口时把焦点还给浮窗。
+    fn finish_pending_input_restore(&mut self, allow_refocus: bool) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_INPUT_RESTORE);
+        }
+        if let Some(orig_ex) = self.pending_bypass_ex_style.take() {
+            if !self.click_through {
+                restore_float_bypass(self.hwnd, orig_ex);
+            }
+        }
+        let refocus = allow_refocus && std::mem::take(&mut self.pending_refocus_float);
+        if let Some(ghost) = self.pending_ghost_target.take() {
+            source_park::end_ghost_interact(ghost);
+            if refocus && self.interact_enabled && self.visible && !self.click_through {
+                let fg = unsafe { GetForegroundWindow() };
+                let fg_is_ghost = fg == ghost
+                    || (!fg.0.is_null() && unsafe { GetAncestor(fg, GA_ROOT) } == ghost);
+                if fg_is_ghost {
+                    unsafe {
+                        let _ = SetForegroundWindow(self.hwnd);
+                        let _ = SetFocus(Some(self.hwnd));
+                    }
+                    self.sync_ime_position();
+                }
+            }
+        }
+    }
+
     pub fn set_interact_enabled(&mut self, enabled: bool) {
+        if !enabled {
+            self.finish_pending_input_restore(false);
+        }
         if enabled && self.click_through {
             self.set_click_through(false);
         }
@@ -1111,6 +1191,9 @@ impl FloatWindow {
     }
 
     pub fn set_click_through(&mut self, enabled: bool) {
+        if enabled {
+            self.finish_pending_input_restore(false);
+        }
         self.click_through = enabled;
         if enabled {
             if self.interact_enabled {
@@ -1907,13 +1990,21 @@ fn dispatch_mouse_forward(
             return;
         }
         f.in_forwarding = true;
-        (f.effective_interact_mode(), f.bound_hwnd)
+        (
+            f.effective_interact_mode(),
+            f.bound_hwnd,
+            f.pending_bypass_ex_style.is_some(),
+        )
     };
-    let leaf = forward_mouse_event(ctx.0, hwnd, ctx.1, screen_x, screen_y, event, dragging);
+    let (leaf, hint) =
+        forward_mouse_event(ctx.0, hwnd, ctx.1, screen_x, screen_y, event, dragging, ctx.2);
     if let Ok(mut f) = float_rc.try_borrow_mut() {
         f.in_forwarding = false;
         if ctx.0 == InputForwardMode::BackgroundPostMessage && leaf.is_some() {
             f.last_forward_child = leaf;
+        }
+        if hint.needs_restore() {
+            f.schedule_input_restore(hint, true);
         }
     }
 }
@@ -1940,13 +2031,15 @@ unsafe extern "system" fn float_wnd_proc(
     if msg == WM_NCDESTROY {
         unsafe {
             let _ = KillTimer(Some(hwnd), TIMER_FOLLOW_APP);
+            let _ = KillTimer(Some(hwnd), TIMER_INPUT_RESTORE);
         }
         let ptr =
             unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *const RefCell<FloatWindow>;
         if !ptr.is_null() {
             let rc = unsafe { Rc::from_raw(ptr) };
             let (id, host_hwnd) = {
-                let f = rc.borrow();
+                let mut f = rc.borrow_mut();
+                f.finish_pending_input_restore(false);
                 f.capture.stop_chrome_now();
                 (f.id, f.host_hwnd)
             };
@@ -2012,6 +2105,10 @@ unsafe extern "system" fn float_wnd_proc(
                 };
                 if switched {
                     FloatWindow::sync_window_to_aspect_rc(&float_rc);
+                }
+            } else if wparam.0 == TIMER_INPUT_RESTORE {
+                if let Ok(mut f) = float_rc.try_borrow_mut() {
+                    f.finish_pending_input_restore(true);
                 }
             }
             LRESULT(0)
@@ -3066,7 +3163,19 @@ unsafe extern "system" fn float_wnd_proc(
                     InputForwardMode::ForegroundSendInput => vk != 0xE5,
                 };
                 if should_send {
-                    forward_key_event(mode, target, child, vk, lparam, false, sys_key);
+                    if let Some(ghost) =
+                        forward_key_event(mode, target, child, vk, lparam, false, sys_key)
+                    {
+                        if let Ok(mut f) = float_rc.try_borrow_mut() {
+                            f.schedule_input_restore(
+                                ForwardRestoreHint {
+                                    float_bypass_orig_ex: None,
+                                    ghost_target: Some(ghost),
+                                },
+                                true,
+                            );
+                        }
+                    }
                 }
             }
             LRESULT(0)
@@ -3149,7 +3258,19 @@ unsafe extern "system" fn float_wnd_proc(
                     InputForwardMode::ForegroundSendInput => vk != 0xE5,
                 };
                 if should_send {
-                    forward_key_event(mode, target, child, vk, lparam, true, sys_key);
+                    if let Some(ghost) =
+                        forward_key_event(mode, target, child, vk, lparam, true, sys_key)
+                    {
+                        if let Ok(mut f) = float_rc.try_borrow_mut() {
+                            f.schedule_input_restore(
+                                ForwardRestoreHint {
+                                    float_bypass_orig_ex: None,
+                                    ghost_target: Some(ghost),
+                                },
+                                true,
+                            );
+                        }
+                    }
                 }
             }
             LRESULT(0)
@@ -3230,7 +3351,17 @@ unsafe extern "system" fn float_wnd_proc(
                     InputForwardMode::ForegroundSendInput => !ctrl_or_alt && code >= 0x80,
                 };
                 if should_send {
-                    forward_char_event(mode, target, child, code, lparam);
+                    if let Some(ghost) = forward_char_event(mode, target, child, code, lparam) {
+                        if let Ok(mut f) = float_rc.try_borrow_mut() {
+                            f.schedule_input_restore(
+                                ForwardRestoreHint {
+                                    float_bypass_orig_ex: None,
+                                    ghost_target: Some(ghost),
+                                },
+                                true,
+                            );
+                        }
+                    }
                 }
             }
             LRESULT(0)

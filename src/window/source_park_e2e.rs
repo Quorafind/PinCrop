@@ -376,3 +376,398 @@ fn source_park_e2e_cross_process_hook_and_crash_recovery() {
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&state_dir);
 }
+
+struct InputProbeCounters {
+    lbtn_down: AtomicU32,
+    lbtn_up: AtomicU32,
+    lbtn_dblclk: AtomicU32,
+    wheel: AtomicU32,
+    key_down: AtomicU32,
+    unicode_char: AtomicU32,
+}
+
+static INPUT_PROBE: InputProbeCounters = InputProbeCounters {
+    lbtn_down: AtomicU32::new(0),
+    lbtn_up: AtomicU32::new(0),
+    lbtn_dblclk: AtomicU32::new(0),
+    wheel: AtomicU32::new(0),
+    key_down: AtomicU32::new(0),
+    unicode_char: AtomicU32::new(0),
+};
+
+unsafe extern "system" fn input_probe_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WM_CHAR, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL,
+    };
+    match msg {
+        WM_LBUTTONDOWN => {
+            INPUT_PROBE.lbtn_down.fetch_add(1, Ordering::Relaxed);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            INPUT_PROBE.lbtn_up.fetch_add(1, Ordering::Relaxed);
+            LRESULT(0)
+        }
+        WM_LBUTTONDBLCLK => {
+            INPUT_PROBE.lbtn_dblclk.fetch_add(1, Ordering::Relaxed);
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            INPUT_PROBE.wheel.fetch_add(1, Ordering::Relaxed);
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            INPUT_PROBE.key_down.fetch_add(1, Ordering::Relaxed);
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if wp.0 as u16 == '绿' as u16 {
+                INPUT_PROBE.unicode_char.fetch_add(1, Ordering::Relaxed);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            unsafe {
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+unsafe extern "system" fn noop_float_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+unsafe extern "system" fn ghost_host_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    if msg == source_park::WM_APP_SOURCE_PARK_EVENT && wp.0 == source_park::PARK_EVENT_FOREGROUND {
+        source_park::handle_foreground_event(HWND(lp.0 as *mut _));
+        return LRESULT(0);
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+/// 真实桌面端到端验证：源窗口最小化透明停放 + 置顶浮窗覆盖在点击点正上方时，
+/// 隐身瞬时交互能稳定把点击、双击、滚轮、键盘与中文字符送达目标窗口，且全程保持隐身停放不误弹；
+/// 最后主动切回前台时仍可正常解除停放还原显示。
+#[test]
+#[ignore]
+fn source_park_e2e_ghost_interact_delivers_click_dblclick_wheel_and_keys_while_parked() {
+    use windows::Win32::{
+        Foundation::RECT,
+        UI::WindowsAndMessaging::{
+            CS_DBLCLKS, DestroyWindow, GetLayeredWindowAttributes, GetWindowRect, HWND_MESSAGE,
+            LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, SetForegroundWindow, WS_EX_TOPMOST,
+            WS_POPUP,
+        },
+    };
+    use crate::input::{
+        ForwardMouseKind, InputForwardMode, forward_char_event, forward_key_event,
+        forward_mouse_event, restore_float_bypass,
+    };
+
+    INPUT_PROBE.lbtn_down.store(0, Ordering::Relaxed);
+    INPUT_PROBE.lbtn_up.store(0, Ordering::Relaxed);
+    INPUT_PROBE.lbtn_dblclk.store(0, Ordering::Relaxed);
+    INPUT_PROBE.wheel.store(0, Ordering::Relaxed);
+    INPUT_PROBE.key_down.store(0, Ordering::Relaxed);
+    INPUT_PROBE.unicode_char.store(0, Ordering::Relaxed);
+
+    // 1. 启动带 CS_DBLCLKS 的真实目标窗口（独立线程消息循环）
+    let (tx, rx) = mpsc::channel::<isize>();
+    thread::spawn(move || unsafe {
+        let hinst = GetModuleHandleW(None).unwrap();
+        let wc = WNDCLASSW {
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(input_probe_proc),
+            hInstance: hinst.into(),
+            lpszClassName: w!("PinCropGhostProbeTarget"),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            Default::default(),
+            w!("PinCropGhostProbeTarget"),
+            w!("PinCrop Ghost Probe Target"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            260,
+            220,
+            420,
+            320,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .unwrap();
+        tx.send(hwnd.0 as isize).unwrap();
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    });
+    let target = HWND(rx.recv().unwrap() as *mut _);
+    thread::sleep(Duration::from_millis(250));
+    let orig_ex = ex_style(target);
+
+    // 2. 创建宿主消息窗口（挂载 WinEvent 钩子）+ 模拟置顶浮窗（故意盖在目标中心点上方）
+    let state_dir = std::env::temp_dir().join(format!("pincrop-ghost-e2e-{}", std::process::id()));
+    let (host, float_win) = unsafe {
+        let hinst = GetModuleHandleW(None).unwrap();
+        let host_wc = WNDCLASSW {
+            lpfnWndProc: Some(ghost_host_proc),
+            hInstance: hinst.into(),
+            lpszClassName: w!("PinCropGhostHost"),
+            ..Default::default()
+        };
+        RegisterClassW(&host_wc);
+        let host = CreateWindowExW(
+            Default::default(),
+            w!("PinCropGhostHost"),
+            w!(""),
+            Default::default(),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .unwrap();
+
+        let float_wc = WNDCLASSW {
+            lpfnWndProc: Some(noop_float_proc),
+            hInstance: hinst.into(),
+            lpszClassName: w!("PinCropGhostMockFloat"),
+            ..Default::default()
+        };
+        RegisterClassW(&float_wc);
+        let float_win = CreateWindowExW(
+            WS_EX_TOPMOST,
+            w!("PinCropGhostMockFloat"),
+            w!("Mock Float"),
+            WS_POPUP | WS_VISIBLE,
+            340,
+            280,
+            260,
+            180,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .unwrap();
+        (host, float_win)
+    };
+    let orig_float_ex = ex_style(float_win);
+    source_park::install(host, state_dir.clone());
+
+    // 3. 最小化并透明停放目标窗口
+    unsafe {
+        let _ = ShowWindow(target, SW_MINIMIZE);
+    }
+    pump_for(Duration::from_millis(250));
+    source_park::reconcile(&[KeepAliveTarget {
+        hwnd: target,
+        send_to_bottom: false,
+    }]);
+    pump_for(Duration::from_millis(300));
+    assert!(source_park::is_parked(target));
+
+    let mut tr = RECT::default();
+    unsafe {
+        GetWindowRect(target, &mut tr).unwrap();
+    }
+    let cx = (tr.left + tr.right) / 2;
+    let cy = (tr.top + tr.bottom) / 2;
+
+    let read_alpha = |h: HWND| -> Option<u8> {
+        let mut a = 255u8;
+        let mut fl = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+        unsafe { GetLayeredWindowAttributes(h, None, Some(&mut a), Some(&mut fl)).ok()? };
+        (fl.0 & LWA_ALPHA.0 != 0).then_some(a)
+    };
+
+    let finish_step = |hint: crate::input::ForwardRestoreHint| {
+        pump_for(Duration::from_millis(45));
+        if let Some(ex) = hint.float_bypass_orig_ex {
+            restore_float_bypass(float_win, ex);
+        }
+        if let Some(ghost) = hint.ghost_target {
+            source_park::end_ghost_interact(ghost);
+            unsafe {
+                let _ = SetForegroundWindow(float_win);
+            }
+        }
+        pump_for(Duration::from_millis(60));
+    };
+
+    // 4. 隐身单击（点击点被置顶浮窗完全遮挡）
+    // 先探测当前桌面会话是否允许注入硬件 SendInput（锁屏/非交互会话会返回 E_ACCESSDENIED）
+    let can_send_input = unsafe {
+        let mut pt = windows::Win32::Foundation::POINT::default();
+        windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt).is_ok()
+    };
+    unsafe {
+        let _ = SetForegroundWindow(float_win);
+    }
+    pump_for(Duration::from_millis(50));
+    let (_, hint) = forward_mouse_event(
+        InputForwardMode::ForegroundSendInput,
+        float_win,
+        Some(target),
+        cx,
+        cy,
+        ForwardMouseKind::LeftClick,
+        false,
+        false,
+    );
+    assert_eq!(hint.ghost_target, Some(target));
+    assert!(hint.float_bypass_orig_ex.is_some());
+
+    // 关键物理断言：隐身交互期间 target 为 alpha=1 + 非穿透，置顶浮窗临时穿透，
+    // WindowFromPoint 必须穿透浮窗精准命中下方隐身源窗口
+    let hit = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(
+            windows::Win32::Foundation::POINT { x: cx, y: cy },
+        )
+    };
+    assert_eq!(hit, target, "WindowFromPoint must pass through float and hit alpha=1 parked target");
+    assert_eq!(read_alpha(target), Some(1));
+    assert_eq!(ex_style(target) & WS_EX_TRANSPARENT.0 as isize, 0);
+
+    finish_step(hint);
+
+    assert!(source_park::is_parked(target), "ghost click must NOT unpark target");
+    assert_eq!(ex_style(target) & PARK_MASK, PARK_MASK);
+    assert_eq!(read_alpha(target), Some(0));
+    assert_eq!(ex_style(float_win), orig_float_ex);
+
+    if can_send_input {
+        assert!(
+            INPUT_PROBE.lbtn_down.load(Ordering::Relaxed) >= 1
+                && INPUT_PROBE.lbtn_up.load(Ordering::Relaxed) >= 1,
+            "ghost click must hit parked target beneath overlapping float"
+        );
+    } else {
+        eprintln!("[skip SendInput assertions] current desktop session denies GetCursorPos/SendInput (likely locked)");
+    }
+
+    // 5. 隐身滚轮
+    let (_, hint) = forward_mouse_event(
+        InputForwardMode::ForegroundSendInput,
+        float_win,
+        Some(target),
+        cx,
+        cy,
+        ForwardMouseKind::Wheel {
+            delta: 120,
+            keys_wparam: 0,
+        },
+        false,
+        false,
+    );
+    finish_step(hint);
+    if can_send_input {
+        assert!(
+            INPUT_PROBE.wheel.load(Ordering::Relaxed) >= 1,
+            "ghost wheel must hit parked target"
+        );
+    }
+    assert!(source_park::is_parked(target));
+    assert_eq!(read_alpha(target), Some(0));
+
+    // 6. 隐身键盘 + 中文 Unicode 字符（键盘转发不改 alpha，保持 0 + 穿透）
+    let g1 = forward_key_event(
+        InputForwardMode::ForegroundSendInput,
+        Some(target),
+        None,
+        b'A' as u16,
+        LPARAM(0),
+        false,
+        false,
+    );
+    let g2 = forward_key_event(
+        InputForwardMode::ForegroundSendInput,
+        Some(target),
+        None,
+        b'A' as u16,
+        LPARAM(0),
+        true,
+        false,
+    );
+    let g3 = forward_char_event(
+        InputForwardMode::ForegroundSendInput,
+        Some(target),
+        None,
+        '绿' as u16,
+        LPARAM(0),
+    );
+    assert_eq!(g1, Some(target));
+    assert_eq!(g2, Some(target));
+    assert_eq!(g3, Some(target));
+    assert_eq!(read_alpha(target), Some(0), "keyboard ghost interact must keep alpha=0");
+    assert_eq!(ex_style(target) & PARK_MASK, PARK_MASK);
+    finish_step(crate::input::ForwardRestoreHint {
+        float_bypass_orig_ex: None,
+        ghost_target: g3,
+    });
+    if can_send_input {
+        assert!(
+            INPUT_PROBE.key_down.load(Ordering::Relaxed) >= 1,
+            "ghost key must hit parked target"
+        );
+        assert!(
+            INPUT_PROBE.unicode_char.load(Ordering::Relaxed) >= 1,
+            "ghost unicode char must hit parked target"
+        );
+    }
+    assert!(source_park::is_parked(target));
+    assert_eq!(read_alpha(target), Some(0));
+
+    // 7. 过抑制余量后，用户主动切回源窗口：必须正常解除停放并恢复原样式
+    if can_send_input {
+        pump_for(Duration::from_millis(220));
+        unsafe {
+            let _ = SetForegroundWindow(target);
+        }
+        pump_for(Duration::from_millis(250));
+        assert!(
+            !source_park::is_parked(target),
+            "real user foreground activation must unpark target"
+        );
+        assert_eq!(ex_style(target), orig_ex);
+    } else {
+        source_park::release_for_foreground(target);
+        pump_for(Duration::from_millis(100));
+        assert!(!source_park::is_parked(target));
+        assert_eq!(ex_style(target), orig_ex);
+    }
+
+    source_park::shutdown();
+    unsafe {
+        let _ = DestroyWindow(float_win);
+        let _ = DestroyWindow(host);
+        let _ = PostMessageW(Some(target), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+    let _ = std::fs::remove_dir_all(&state_dir);
+}

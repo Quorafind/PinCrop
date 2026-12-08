@@ -16,11 +16,11 @@ use windows::Win32::{
         },
         WindowsAndMessaging::{
             BringWindowToTop, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT,
-            ChildWindowFromPointEx, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow,
-            GetMessageExtraInfo, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
-            GetWindowThreadProcessId, IsIconic, IsWindow, PostMessageW, SM_CXVIRTUALSCREEN,
-            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_FRAMECHANGED,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetCursorPos,
+            ChildWindowFromPointEx, EnumChildWindows, GWL_EXSTYLE, GetClassNameW, GetCursorPos,
+            GetForegroundWindow, GetMessageExtraInfo, GetSystemMetrics, GetWindowLongPtrW,
+            GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, PostMessageW,
+            SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+            SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
             SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WA_ACTIVE,
             WM_ACTIVATE, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
             WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
@@ -29,6 +29,7 @@ use windows::Win32::{
         },
     },
 };
+use windows::core::BOOL;
 
 use crate::math::screen_to_sendinput_abs;
 
@@ -46,6 +47,78 @@ pub enum InputForwardMode {
     BackgroundPostMessage,
     /// 前台兼容模式：通过 `SendInput` 注入真实硬件级输入，100% 兼容 Chrome / Electron / 游戏 / UWP。
     ForegroundSendInput,
+}
+
+/// 根据 Win32 窗口类名判断是否属于 Chromium / Electron / WebView2 / Gecko / UWP / WinUI3 等
+/// 依赖真实硬件级输入（而非后台 `PostMessageW`）的现代界面框架。
+pub fn class_name_needs_foreground(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "Chrome_WidgetWin_0"
+            | "Chrome_WidgetWin_1"
+            | "Chrome_RenderWidgetHostHWND"
+            | "MozillaWindowClass"
+            | "ApplicationFrameWindow"
+            | "ApplicationFrameInputSinkWindow"
+            | "Windows.UI.Core.CoreWindow"
+            | "Windows.UI.Input.InputSite.WindowClass"
+            | "Windows.UI.Composition.DesktopWindowContentBridge"
+    )
+}
+
+fn query_window_class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..len])
+}
+
+fn window_tree_needs_foreground(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() || unsafe { !IsWindow(Some(hwnd)).as_bool() } {
+        return false;
+    }
+    if class_name_needs_foreground(&query_window_class_name(hwnd)) {
+        return true;
+    }
+
+    // 兼容 WebView2 / UWP / WinUI3 等外壳：扫描前 64 个子窗口，避免超深控件树耗时
+    struct Probe {
+        found: bool,
+        scanned: usize,
+    }
+    unsafe extern "system" fn enum_child(child: HWND, lparam: LPARAM) -> BOOL {
+        let p = unsafe { &mut *(lparam.0 as *mut Probe) };
+        p.scanned += 1;
+        if class_name_needs_foreground(&query_window_class_name(child)) {
+            p.found = true;
+            return BOOL(0);
+        }
+        BOOL(i32::from(p.scanned < 64))
+    }
+
+    let mut probe = Probe {
+        found: false,
+        scanned: 0,
+    };
+    unsafe {
+        let _ = EnumChildWindows(Some(hwnd), Some(enum_child), LPARAM(&mut probe as *mut Probe as isize));
+    }
+    probe.found
+}
+
+/// 综合目标窗口类名（含子窗口）与程序名推荐默认反向交互模式：
+/// 任何 Electron / Chromium / WebView2 / UWP / WinUI3 应用（不论 exe 名称，如绿联云 NAS 等）
+/// 均自动启用 `ForegroundSendInput`；传统 Win32 与远程桌面客户端默认保持后台静默不抢屏。
+pub fn recommended_forward_mode_for_window(
+    hwnd: Option<HWND>,
+    app_key: Option<&str>,
+) -> InputForwardMode {
+    if recommended_forward_mode(app_key) == InputForwardMode::ForegroundSendInput {
+        return InputForwardMode::ForegroundSendInput;
+    }
+    if hwnd.is_some_and(window_tree_needs_foreground) {
+        return InputForwardMode::ForegroundSendInput;
+    }
+    InputForwardMode::BackgroundPostMessage
 }
 
 /// 根据目标程序名/路径键推荐默认的反向交互模式：
@@ -162,8 +235,43 @@ pub fn resolve_deepest_child(root_hwnd: HWND, screen_x: i32, screen_y: i32) -> (
     (cur, pt.x, pt.y)
 }
 
+/// 一次 `SendInput` 转发后需要由调用方（经短延迟定时器）异步收尾清理的临时状态。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ForwardRestoreHint {
+    /// 目标点击点被浮窗遮挡时临时设置的穿透原 `GWL_EXSTYLE`，需待内核派发完成后还原。
+    pub float_bypass_orig_ex: Option<isize>,
+    /// 对已停放源窗口开启了「隐身瞬时交互」时的根窗口句柄，需待派发完成后恢复透明穿透。
+    pub ghost_target: Option<HWND>,
+}
+
+impl ForwardRestoreHint {
+    pub fn needs_restore(&self) -> bool {
+        self.float_bypass_orig_ex.is_some() || self.ghost_target.is_some()
+    }
+}
+
+/// 恢复浮窗因重叠转发而临时开启的点击穿透样式。
+pub fn restore_float_bypass(float_hwnd: HWND, orig_ex: isize) {
+    unsafe {
+        if !IsWindow(Some(float_hwnd)).as_bool() {
+            return;
+        }
+        SetWindowLongPtrW(float_hwnd, GWL_EXSTYLE, orig_ex);
+        let _ = SetWindowPos(
+            float_hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
 /// 转发鼠标事件到目标窗口（或显示器屏幕坐标）。
-/// 返回后台模式下实际命中的最深层子控件句柄，供后续键盘输入复用。
+/// 返回 `(后台命中的子控件句柄, 前台/停放模式需延迟收尾的临时状态)`。
+#[allow(clippy::too_many_arguments)]
 pub fn forward_mouse_event(
     mode: InputForwardMode,
     float_hwnd: HWND,
@@ -172,7 +280,8 @@ pub fn forward_mouse_event(
     screen_y: i32,
     event: ForwardMouseKind,
     dragging: bool,
-) -> Option<HWND> {
+    float_already_bypassed: bool,
+) -> (Option<HWND>, ForwardRestoreHint) {
     // 若采集源是显示器（无具体 HWND），自动走前台 SendInput 坐标注入
     let effective_mode = if target_window.is_none() {
         InputForwardMode::ForegroundSendInput
@@ -182,9 +291,11 @@ pub fn forward_mouse_event(
 
     match effective_mode {
         InputForwardMode::BackgroundPostMessage => {
-            let root = target_window?;
+            let Some(root) = target_window else {
+                return (None, ForwardRestoreHint::default());
+            };
             if unsafe { !IsWindow(Some(root)).as_bool() } {
-                return None;
+                return (None, ForwardRestoreHint::default());
             }
             let (leaf, cx, cy) = resolve_deepest_child(root, screen_x, screen_y);
             let client_lp = pack_xy_lparam(cx, cy);
@@ -254,33 +365,36 @@ pub fn forward_mouse_event(
                     }
                 }
             }
-            Some(leaf)
+            (Some(leaf), ForwardRestoreHint::default())
         }
         InputForwardMode::ForegroundSendInput => {
             // 前台模式下不转发悬停空移动，避免无故把物理鼠标拉离浮窗
             if matches!(event, ForwardMouseKind::Move { .. }) && !dragging {
-                return target_window;
+                return (target_window, ForwardRestoreHint::default());
             }
 
+            let mut hint = ForwardRestoreHint::default();
             if let Some(root) = target_window {
                 if unsafe { !IsWindow(Some(root)).as_bool() } {
-                    return None;
+                    return (None, hint);
                 }
-                ensure_foreground_window(root);
+                hint.ghost_target = prepare_target_for_sendinput(root, true);
             }
 
             let mut orig_pt = POINT::default();
             let has_orig = unsafe { GetCursorPos(&mut orig_pt).is_ok() };
 
-            // 若目标屏幕点（或拖拽起点）正好被本浮窗遮住，短暂开启穿透并刷新样式，避免硬件点击自己
-            let need_bypass = match event {
-                ForwardMouseKind::LeftDrag { start_x, start_y } => {
-                    should_temp_bypass_float(float_hwnd, start_x, start_y)
-                        || should_temp_bypass_float(float_hwnd, screen_x, screen_y)
-                }
-                _ => should_temp_bypass_float(float_hwnd, screen_x, screen_y),
-            };
-            let old_ex = if need_bypass {
+            // 若目标屏幕点（或拖拽起点）正好被本浮窗遮住，临时开启穿透（交由调用方定时器在派发后还原，
+            // 绝不在 SendInput 返回的同一微秒立即撤销，避免异步点击被浮窗自己吞掉）
+            let need_bypass = !float_already_bypassed
+                && match event {
+                    ForwardMouseKind::LeftDrag { start_x, start_y } => {
+                        should_temp_bypass_float(float_hwnd, start_x, start_y)
+                            || should_temp_bypass_float(float_hwnd, screen_x, screen_y)
+                    }
+                    _ => should_temp_bypass_float(float_hwnd, screen_x, screen_y),
+                };
+            if need_bypass {
                 unsafe {
                     let ex = GetWindowLongPtrW(float_hwnd, GWL_EXSTYLE);
                     let mask = (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as isize;
@@ -294,17 +408,15 @@ pub fn forward_mouse_event(
                         0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                     );
-                    Some(ex)
+                    hint.float_bypass_orig_ex = Some(ex);
                 }
-            } else {
-                None
-            };
+            }
 
             let (vx, vy, vw, vh) = virtual_desktop_metrics();
             let (ax, ay) = screen_to_sendinput_abs(screen_x, screen_y, vx, vy, vw, vh);
             let move_flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
 
-            let mut inputs: Vec<INPUT> = Vec::with_capacity(5);
+            let mut inputs: Vec<INPUT> = Vec::with_capacity(6);
             match event {
                 ForwardMouseKind::LeftDrag { start_x, start_y } => {
                     let (sx, sy) = screen_to_sendinput_abs(start_x, start_y, vx, vy, vw, vh);
@@ -360,26 +472,7 @@ pub fn forward_mouse_event(
                 }
             }
 
-            unsafe {
-                let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-            }
-
-            if let Some(ex) = old_ex {
-                unsafe {
-                    SetWindowLongPtrW(float_hwnd, GWL_EXSTYLE, ex);
-                    let _ = SetWindowPos(
-                        float_hwnd,
-                        None,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                    );
-                }
-            }
-
-            // 原子点击/拖拽/滚轮完成后立即把物理鼠标归位回浮窗原位，手感顺滑不乱飞
+            // 把光标归位作为同一批 SendInput 的最后一项，保证内核队列严格按「移动→点击→归位」顺序执行
             let should_restore = !dragging
                 && matches!(
                     event,
@@ -394,17 +487,21 @@ pub fn forward_mouse_event(
                         | ForwardMouseKind::Wheel { .. }
                 );
             if should_restore && has_orig {
-                unsafe {
-                    let _ = SetCursorPos(orig_pt.x, orig_pt.y);
-                }
+                let (ox, oy) = screen_to_sendinput_abs(orig_pt.x, orig_pt.y, vx, vy, vw, vh);
+                inputs.push(make_mouse_input(ox, oy, 0, move_flags));
             }
 
-            target_window
+            unsafe {
+                let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+            }
+
+            (target_window, hint)
         }
     }
 }
 
 /// 转发键盘按下/抬起事件（如方向键、退格、回车、功能键、Alt 系统键及组合键）。
+/// 若触发了停放源窗口的隐身瞬时交互，返回对应根窗口句柄供调用方延迟收尾。
 pub fn forward_key_event(
     mode: InputForwardMode,
     target_window: Option<HWND>,
@@ -413,7 +510,7 @@ pub fn forward_key_event(
     lparam: LPARAM,
     key_up: bool,
     sys_key: bool,
-) {
+) -> Option<HWND> {
     let effective_mode = if target_window.is_none() {
         InputForwardMode::ForegroundSendInput
     } else {
@@ -426,10 +523,10 @@ pub fn forward_key_event(
                 .filter(|&h| unsafe { IsWindow(Some(h)).as_bool() })
                 .or(target_window);
             let Some(hwnd) = dest else {
-                return;
+                return None;
             };
             if unsafe { !IsWindow(Some(hwnd)).as_bool() } {
-                return;
+                return None;
             }
             if !key_up {
                 notify_background_focus(target_window, hwnd);
@@ -443,14 +540,17 @@ pub fn forward_key_event(
             unsafe {
                 let _ = PostMessageW(Some(hwnd), msg, WPARAM(vk as usize), lparam);
             }
+            None
         }
         InputForwardMode::ForegroundSendInput => {
-            if let Some(root) = target_window {
+            let ghost_target = if let Some(root) = target_window {
                 if unsafe { !IsWindow(Some(root)).as_bool() } {
-                    return;
+                    return None;
                 }
-                ensure_foreground_window(root);
-            }
+                prepare_target_for_sendinput(root, false)
+            } else {
+                None
+            };
             let raw_scan = ((lparam.0 >> 16) & 0xFF) as u16;
             let scan = if raw_scan != 0 {
                 raw_scan
@@ -480,18 +580,20 @@ pub fn forward_key_event(
             unsafe {
                 let _ = SendInput(&[inp], std::mem::size_of::<INPUT>() as i32);
             }
+            ghost_target
         }
     }
 }
 
 /// 转发 Unicode 字符（支持英文、标点及系统中文 IME 上屏文字）。
+/// 若触发了停放源窗口的隐身瞬时交互，返回对应根窗口句柄供调用方延迟收尾。
 pub fn forward_char_event(
     mode: InputForwardMode,
     target_window: Option<HWND>,
     target_child: Option<HWND>,
     utf16_unit: u16,
     lparam: LPARAM,
-) {
+) -> Option<HWND> {
     let effective_mode = if target_window.is_none() {
         InputForwardMode::ForegroundSendInput
     } else {
@@ -504,23 +606,26 @@ pub fn forward_char_event(
                 .filter(|&h| unsafe { IsWindow(Some(h)).as_bool() })
                 .or(target_window);
             let Some(hwnd) = dest else {
-                return;
+                return None;
             };
             if unsafe { !IsWindow(Some(hwnd)).as_bool() } {
-                return;
+                return None;
             }
             notify_background_focus(target_window, hwnd);
             unsafe {
                 let _ = PostMessageW(Some(hwnd), WM_CHAR, WPARAM(utf16_unit as usize), lparam);
             }
+            None
         }
         InputForwardMode::ForegroundSendInput => {
-            if let Some(root) = target_window {
+            let ghost_target = if let Some(root) = target_window {
                 if unsafe { !IsWindow(Some(root)).as_bool() } {
-                    return;
+                    return None;
                 }
-                ensure_foreground_window(root);
-            }
+                prepare_target_for_sendinput(root, false)
+            } else {
+                None
+            };
             let down = INPUT {
                 r#type: INPUT_KEYBOARD,
                 Anonymous: INPUT_0 {
@@ -548,6 +653,7 @@ pub fn forward_char_event(
             unsafe {
                 let _ = SendInput(&[down, up], std::mem::size_of::<INPUT>() as i32);
             }
+            ghost_target
         }
     }
 }
@@ -655,10 +761,26 @@ pub fn send_shortcut_to_foreground(
     sent == inputs.len() as u32
 }
 
-/// 将目标源窗口稳定激活至前台键盘焦点（必要时短时桥接前台线程输入队列以越过前台锁）。
+/// 为 `SendInput` 准备目标窗口：
+/// - 若目标处于最小化「透明停放」状态，开启隐身瞬时交互并直接激活（绝不把源窗口弹回不透明可见），返回停放根句柄；
+/// - 否则按常规前台兼容模式把源窗口拉到前台，返回 `None`。
+fn prepare_target_for_sendinput(hwnd: HWND, for_mouse: bool) -> Option<HWND> {
+    if let Some(ghost_root) = crate::window::source_park::begin_ghost_interact(hwnd, for_mouse) {
+        activate_window_to_foreground(ghost_root);
+        return Some(ghost_root);
+    }
+    ensure_foreground_window(hwnd);
+    None
+}
+
+/// 将目标源窗口稳定激活至前台键盘焦点（若处于透明停放则先解除停放）。
 pub fn ensure_foreground_window(hwnd: HWND) {
-    // 透明停放中的源窗口带鼠标穿透：必须先同步解除停放，否则 SendInput 会点穿到它下面的窗口
     crate::window::source_park::release_for_foreground(hwnd);
+    activate_window_to_foreground(hwnd);
+}
+
+/// 纯前台激活（不改变停放透明状态；必要时短时桥接前台线程输入队列以越过前台锁）。
+fn activate_window_to_foreground(hwnd: HWND) {
     unsafe {
         if !IsWindow(Some(hwnd)).as_bool() {
             return;
@@ -766,5 +888,112 @@ mod tests {
             recommended_forward_mode(None),
             InputForwardMode::BackgroundPostMessage
         );
+    }
+
+    #[test]
+    fn class_name_detector_identifies_electron_chromium_and_winui_without_affecting_rdp() {
+        // 绿联云 NAS 等任意未知 exe 名的 Electron / Chromium / WebView2 / WinUI3 窗口
+        assert!(class_name_needs_foreground("Chrome_WidgetWin_1"));
+        assert!(class_name_needs_foreground("Chrome_WidgetWin_0"));
+        assert!(class_name_needs_foreground("Chrome_RenderWidgetHostHWND"));
+        assert!(class_name_needs_foreground("MozillaWindowClass"));
+        assert!(class_name_needs_foreground("ApplicationFrameWindow"));
+        assert!(class_name_needs_foreground("Windows.UI.Input.InputSite.WindowClass"));
+        assert!(class_name_needs_foreground(
+            "Windows.UI.Composition.DesktopWindowContentBridge"
+        ));
+
+        // 传统 Win32 与远程桌面客户端不得被误判为前台抢屏
+        assert!(!class_name_needs_foreground("TscShellContainerClass"));
+        assert!(!class_name_needs_foreground("Notepad"));
+        assert!(!class_name_needs_foreground("CabinetWClass"));
+        assert!(!class_name_needs_foreground(""));
+    }
+
+    #[test]
+    fn recommended_mode_for_window_detects_unknown_exe_electron_via_class_name() {
+        use windows::Win32::{
+            Foundation::LRESULT,
+            System::LibraryLoader::GetModuleHandleW,
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, RegisterClassW,
+                WNDCLASSW,
+            },
+        };
+        use windows::core::w;
+
+        unsafe extern "system" fn noop_proc(
+            hwnd: HWND,
+            msg: u32,
+            wp: WPARAM,
+            lp: LPARAM,
+        ) -> LRESULT {
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+
+        unsafe {
+            let hinst = GetModuleHandleW(None).unwrap();
+            let parent_wc = WNDCLASSW {
+                lpfnWndProc: Some(noop_proc),
+                hInstance: hinst.into(),
+                lpszClassName: w!("PinCropUnknownElectronHost"),
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&parent_wc);
+            let child_wc = WNDCLASSW {
+                lpfnWndProc: Some(noop_proc),
+                hInstance: hinst.into(),
+                lpszClassName: w!("Chrome_RenderWidgetHostHWND"),
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&child_wc);
+
+            let parent = CreateWindowExW(
+                Default::default(),
+                w!("PinCropUnknownElectronHost"),
+                w!("UGREEN NAS"),
+                Default::default(),
+                0,
+                0,
+                100,
+                100,
+                Some(HWND_MESSAGE),
+                None,
+                Some(hinst.into()),
+                None,
+            )
+            .unwrap();
+
+            // 无 Electron 子窗口时，未知 exe 默认走后台静默
+            assert_eq!(
+                recommended_forward_mode_for_window(Some(parent), Some("ugreen_nas")),
+                InputForwardMode::BackgroundPostMessage
+            );
+
+            // 挂上 Chromium/Electron 渲染子窗口后，哪怕 exe 不在白名单也能自动识别为 ForegroundSendInput
+            let child = CreateWindowExW(
+                Default::default(),
+                w!("Chrome_RenderWidgetHostHWND"),
+                w!("Chrome Legacy Window"),
+                windows::Win32::UI::WindowsAndMessaging::WS_CHILD,
+                0,
+                0,
+                100,
+                100,
+                Some(parent),
+                None,
+                Some(hinst.into()),
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(
+                recommended_forward_mode_for_window(Some(parent), Some("ugreen_nas")),
+                InputForwardMode::ForegroundSendInput
+            );
+
+            let _ = DestroyWindow(child);
+            let _ = DestroyWindow(parent);
+        }
     }
 }
